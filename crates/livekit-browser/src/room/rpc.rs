@@ -240,6 +240,8 @@ pub enum RpcFailureKind {
     ResponsePayloadTooLarge,
     /// The request could not be sent over the data channel (code 1505).
     SendFailed,
+    /// The local participant disconnected from the room before a response arrived (code 1506).
+    ConnectionClosed,
     /// The handler returned a code outside LiveKit's reserved 1001-1999 range.
     ApplicationDefined,
     /// The failure carried no code, or a code this wrapper version does not classify.
@@ -273,6 +275,7 @@ impl RpcFailure {
             Some(1503) => RpcFailureKind::RemoteParticipantDisconnected,
             Some(1504) => RpcFailureKind::ResponsePayloadTooLarge,
             Some(1505) => RpcFailureKind::SendFailed,
+            Some(1506) => RpcFailureKind::ConnectionClosed,
             Some(0..=1000 | 2000..=u32::MAX) => RpcFailureKind::ApplicationDefined,
             _ => RpcFailureKind::Unknown,
         }

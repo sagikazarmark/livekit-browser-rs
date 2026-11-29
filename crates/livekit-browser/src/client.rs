@@ -6,7 +6,7 @@ use crate::media::{capture_camera_video_track, capture_microphone_audio_track, c
 use crate::room::join_room_session;
 
 /// The only `livekit-client` version supported by this crate.
-pub const LIVEKIT_CLIENT_VERSION: &str = "2.20.1";
+pub const LIVEKIT_CLIENT_VERSION: &str = "2.25.0";
 
 thread_local! {
     static INITIALIZED_CLIENT: OnceCell<Rc<ClientInner>> = const { OnceCell::new() };

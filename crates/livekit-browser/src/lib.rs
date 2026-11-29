@@ -94,7 +94,7 @@
 //!
 //! # Unstable JavaScript escape hatches
 //!
-//! The optional `raw-js` feature exposes the exact `livekit-client` 2.20.1 objects used by this
+//! The optional `raw-js` feature exposes the exact `livekit-client` 2.25.0 objects used by this
 //! wrapper. Those values have no source or behavioral compatibility guarantee. Calling methods on
 //! them can bypass mutation serialization, invalidate snapshots and typed handles, remove wrapper
 //! listeners, keep terminal objects alive, or prevent deterministic cleanup. Prefer the typed API;

@@ -43,7 +43,7 @@ The application, rather than the Rust crate, owns the exact JavaScript dependenc
 
 ```sh
 cd demo
-npm install --save-exact livekit-client@2.20.1
+npm install --save-exact livekit-client@2.25.0
 ```
 
 Commit both `package.json` and `package-lock.json`. Copy
@@ -60,7 +60,7 @@ The UMD script must load synchronously before the WASM bootstrap. The Dioxus exa
 script = ["/livekit-client.umd.min.js"]
 ```
 
-`BrowserClient::initialize` checks `globalThis.LivekitClient`, requires version `2.20.1`, validates
+`BrowserClient::initialize` checks `globalThis.LivekitClient`, requires version `2.25.0`, validates
 every required exported constructor, method, event, enum, and WebRTC capability, and only then
 installs client state. LiveKit defines `connect`, `disconnect`, and `startAudio` as Room-instance
 fields rather than prototype methods, so the wrapper validates those immediately after Room

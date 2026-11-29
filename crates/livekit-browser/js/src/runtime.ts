@@ -37,6 +37,37 @@ function requireStringValues(
   }
 }
 
+/**
+ * Checks the methods `livekit-client` installs on each Room instance rather than its prototype.
+ *
+ * Since 2.24, `Room` is `CoreRoom` plus extensions, and an extension's methods (data streams,
+ * Participant RPC, chat) are copied onto the room and its Local Participant when the room is
+ * constructed. Only an instance can show them, so this builds one unconnected probe room and
+ * releases it. It runs after the browser support check because constructing a room in an
+ * unsupported browser is not part of the SDK contract.
+ */
+function requireRoomExtensionMethods(sdk: DynamicSdk): void {
+  const room = new sdk.Room() as Record<string, any>;
+  try {
+    requireMethods(room, "Room", [
+      "registerTextStreamHandler",
+      "unregisterTextStreamHandler",
+      "registerByteStreamHandler",
+      "unregisterByteStreamHandler",
+      "registerRpcMethod",
+      "unregisterRpcMethod",
+    ]);
+    requireMethods(room.localParticipant, "LocalParticipant", [
+      "sendChatMessage",
+      "streamText",
+      "streamBytes",
+      "performRpc",
+    ]);
+  } finally {
+    if (typeof room.dispose === "function") room.dispose();
+  }
+}
+
 export function inspectBrowserRuntime(expectedVersion: string): RuntimeInspection {
   const sdk = globalThis.LivekitClient as DynamicSdk | undefined;
   if (!sdk) return { status: "sdkMissing" };
@@ -69,18 +100,7 @@ export function inspectBrowserRuntime(expectedVersion: string): RuntimeInspectio
     "createLocalScreenTracks",
   ]);
   requireMethods(sdk.Room, "Room", ["getLocalDevices"]);
-  requireMethods(sdk.Room.prototype, "Room", [
-    "on",
-    "off",
-    "removeAllListeners",
-    "getSid",
-    "registerTextStreamHandler",
-    "unregisterTextStreamHandler",
-    "registerByteStreamHandler",
-    "unregisterByteStreamHandler",
-    "registerRpcMethod",
-    "unregisterRpcMethod",
-  ]);
+  requireMethods(sdk.Room.prototype, "Room", ["on", "off", "removeAllListeners", "getSid"]);
   requireMethods(sdk.LocalParticipant.prototype, "LocalParticipant", [
     "publishTrack",
     "unpublishTrack",
@@ -88,10 +108,6 @@ export function inspectBrowserRuntime(expectedVersion: string): RuntimeInspectio
     "setMetadata",
     "setAttributes",
     "publishData",
-    "sendChatMessage",
-    "streamText",
-    "streamBytes",
-    "performRpc",
   ]);
   for (const track of ["LocalAudioTrack", "LocalVideoTrack"]) {
     requireMethods(sdk[track].prototype, track, [
@@ -152,6 +168,7 @@ export function inspectBrowserRuntime(expectedVersion: string): RuntimeInspectio
     throw new TypeError("LivekitClient.DataPacket_Kind reliable and lossy values are invalid");
   }
   if (!sdk.isBrowserSupported()) return { status: "unsupportedBrowser" };
+  requireRoomExtensionMethods(sdk);
 
   const mediaDevices = globalThis.navigator?.mediaDevices;
   const mediaElement = globalThis.HTMLMediaElement?.prototype;

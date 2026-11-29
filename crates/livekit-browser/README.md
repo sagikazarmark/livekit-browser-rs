@@ -22,7 +22,7 @@ It calls into a `livekit-client` UMD build that your page loads,
 and the version must match `LIVEKIT_CLIENT_VERSION` exactly:
 
 ```sh
-npm install livekit-client@2.20.1
+npm install livekit-client@2.25.0
 ```
 
 ```html

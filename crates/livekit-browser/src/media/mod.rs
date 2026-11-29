@@ -190,14 +190,14 @@ impl From<&VideoPublishOptions> for AdapterVideoPublishOptions {
 
 /// The codec policy for publishing a Local Audio Track.
 ///
-/// LiveKit 2.20.1 does not expose an audio codec selector: browser audio is Opus, with RED
+/// LiveKit 2.25.0 does not expose an audio codec selector: browser audio is Opus, with RED
 /// configured separately. This type makes that fixed policy explicit at the Rust boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum AudioCodec {
-    /// Opus, the only codec browsers publish through LiveKit 2.20.1.
+    /// Opus, the only codec browsers publish through LiveKit 2.25.0.
     Opus,
 }
 

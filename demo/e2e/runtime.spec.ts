@@ -112,7 +112,7 @@ test("initializes typed capabilities without requesting browser permissions", as
     userMedia: typeof navigator.mediaDevices?.getUserMedia === "function",
   }));
   await expect(runtime).toHaveAttribute("data-state", "ready");
-  await expect(runtime).toHaveAttribute("data-sdk-version", "2.20.1");
+  await expect(runtime).toHaveAttribute("data-sdk-version", "2.25.0");
   await expect(runtime).toHaveAttribute("data-webrtc", "true");
   await expect(runtime).toHaveAttribute("data-secure-context", "true");
   await expect(runtime).toHaveAttribute("data-user-media", String(browserCapabilities.userMedia));
@@ -249,7 +249,7 @@ for (const scenario of [
         return property === "version" ? "2.20.0" : Reflect.get(target, property, receiver);
       },
     });`,
-    error: "expected livekit-client 2.20.1, found 2.20.0",
+    error: "expected livekit-client 2.25.0, found 2.20.0",
   },
   {
     name: "an unsupported required capability",

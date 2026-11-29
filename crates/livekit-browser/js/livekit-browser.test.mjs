@@ -95,22 +95,25 @@ function contractClass(methods, staticMethods = []) {
   return Contract;
 }
 
+// Methods livekit-client 2.24+ copies onto each instance from its room extensions, rather
+// than defining on the prototype. The mock installs them the same way; a test removes one by
+// deleting it from the class's `instance` table.
+const ROOM_INSTANCE_METHODS = [
+  "registerTextStreamHandler",
+  "unregisterTextStreamHandler",
+  "registerByteStreamHandler",
+  "unregisterByteStreamHandler",
+  "registerRpcMethod",
+  "unregisterRpcMethod",
+];
+const LOCAL_PARTICIPANT_INSTANCE_METHODS = [
+  "sendChatMessage",
+  "streamText",
+  "streamBytes",
+  "performRpc",
+];
+
 function contractSdk() {
-  const Room = contractClass(
-    [
-      "on",
-      "off",
-      "removeAllListeners",
-      "getSid",
-      "registerTextStreamHandler",
-      "unregisterTextStreamHandler",
-      "registerByteStreamHandler",
-      "unregisterByteStreamHandler",
-      "registerRpcMethod",
-      "unregisterRpcMethod",
-    ],
-    ["getLocalDevices"],
-  );
   const LocalParticipant = contractClass([
     "publishTrack",
     "unpublishTrack",
@@ -118,11 +121,26 @@ function contractSdk() {
     "setMetadata",
     "setAttributes",
     "publishData",
-    "sendChatMessage",
-    "streamText",
-    "streamBytes",
-    "performRpc",
   ]);
+  LocalParticipant.instance = Object.fromEntries(
+    LOCAL_PARTICIPANT_INSTANCE_METHODS.map((method) => [method, () => {}]),
+  );
+  class Room {
+    constructor() {
+      Object.assign(this, Room.instance);
+      this.localParticipant = Object.assign(new LocalParticipant(), LocalParticipant.instance);
+      Room.disposed = false;
+    }
+
+    dispose() {
+      Room.disposed = true;
+    }
+  }
+  for (const method of ["on", "off", "removeAllListeners", "getSid"]) {
+    Room.prototype[method] = () => {};
+  }
+  Room.getLocalDevices = () => {};
+  Room.instance = Object.fromEntries(ROOM_INSTANCE_METHODS.map((method) => [method, () => {}]));
   const localTrackMethods = [
     "on",
     "off",
@@ -137,7 +155,7 @@ function contractSdk() {
   ];
   const remoteTrackMethods = ["on", "off", "attach", "detach", "getReceiverStats"];
   return {
-    version: "2.20.1",
+    version: "2.25.0",
     Room,
     LocalParticipant,
     LocalAudioTrack: contractClass(localTrackMethods),
@@ -171,8 +189,8 @@ function deletePath(target, path) {
 test("preflights and preserves raw identity against the pinned LiveKit UMD", () => {
   globalThis.LivekitClient = pinnedSdk;
 
-  assert.equal(pinnedSdk.version, "2.20.1");
-  assert.doesNotThrow(() => adapter.inspectBrowserRuntime("2.20.1"));
+  assert.equal(pinnedSdk.version, "2.25.0");
+  assert.doesNotThrow(() => adapter.inspectBrowserRuntime("2.25.0"));
 
   const roomId = adapter.createRoom({});
   const room = adapter.rawRoom(roomId);
@@ -183,7 +201,7 @@ test("preflights and preserves raw identity against the pinned LiveKit UMD", () 
 
 test("preflights every inspectable LiveKit SDK contract before mutation", () => {
   globalThis.LivekitClient = contractSdk();
-  assert.equal(adapter.inspectBrowserRuntime("2.20.1").status, "ready");
+  assert.equal(adapter.inspectBrowserRuntime("2.25.0").status, "ready");
 
   const constructors = [
     "Room",
@@ -205,18 +223,8 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
     "createLocalVideoTrack",
     "createLocalScreenTracks",
     "Room.getLocalDevices",
-    ...[
-      "on",
-      "off",
-      "removeAllListeners",
-      "getSid",
-      "registerTextStreamHandler",
-      "unregisterTextStreamHandler",
-      "registerByteStreamHandler",
-      "unregisterByteStreamHandler",
-      "registerRpcMethod",
-      "unregisterRpcMethod",
-    ].map((method) => `Room.prototype.${method}`),
+    ...["on", "off", "removeAllListeners", "getSid"].map((method) => `Room.prototype.${method}`),
+    ...ROOM_INSTANCE_METHODS.map((method) => `Room.instance.${method}`),
     ...[
       "publishTrack",
       "unpublishTrack",
@@ -224,11 +232,8 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
       "setMetadata",
       "setAttributes",
       "publishData",
-      "sendChatMessage",
-      "streamText",
-      "streamBytes",
-      "performRpc",
     ].map((method) => `LocalParticipant.prototype.${method}`),
+    ...LOCAL_PARTICIPANT_INSTANCE_METHODS.map((method) => `LocalParticipant.instance.${method}`),
     ...["LocalAudioTrack", "LocalVideoTrack"].flatMap((track) =>
       [
         "on",
@@ -256,7 +261,7 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
     delete sdk[constructor];
     globalThis.LivekitClient = sdk;
     assert.throws(
-      () => adapter.inspectBrowserRuntime("2.20.1"),
+      () => adapter.inspectBrowserRuntime("2.25.0"),
       new RegExp(`LivekitClient\\.${constructor} is not a constructor`),
       constructor,
     );
@@ -265,19 +270,20 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
     const sdk = contractSdk();
     deletePath(sdk, path);
     globalThis.LivekitClient = sdk;
-    const displayPath = path.replace(".prototype", "");
+    const displayPath = path.replace(".prototype", "").replace(".instance", "");
     assert.throws(
-      () => adapter.inspectBrowserRuntime("2.20.1"),
+      () => adapter.inspectBrowserRuntime("2.25.0"),
       new RegExp(`LivekitClient\\.${displayPath.replaceAll(".", "\\.")} is not a function`),
       path,
     );
+    if (path.includes(".instance.")) assert.equal(sdk.Room.disposed, true, `${path} probe room`);
   }
   for (const event of REQUIRED_ROOM_EVENTS) {
     const sdk = contractSdk();
     delete sdk.RoomEvent[event];
     globalThis.LivekitClient = sdk;
     assert.throws(
-      () => adapter.inspectBrowserRuntime("2.20.1"),
+      () => adapter.inspectBrowserRuntime("2.25.0"),
       new RegExp(`LivekitClient\\.RoomEvent\\.${event} is not a string`),
       event,
     );
@@ -285,7 +291,7 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
 
   const optionalTranscription = contractSdk();
   globalThis.LivekitClient = optionalTranscription;
-  const inspected = adapter.inspectBrowserRuntime("2.20.1");
+  const inspected = adapter.inspectBrowserRuntime("2.25.0");
   assert.equal(inspected.status, "ready");
   assert.equal(inspected.capabilities.transcription, false);
 });

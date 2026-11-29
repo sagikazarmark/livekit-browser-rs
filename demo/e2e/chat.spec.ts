@@ -1,18 +1,16 @@
 import { expect, test } from "@playwright/test";
-import { openRoomParticipant } from "./helpers/room-participant";
+import { openRoomParticipant, wrapLocalParticipantMethod } from "./helpers/room-participant";
 
 async function editFirstChatMessage(page) {
-  await page.evaluate(() => {
-    const prototype = globalThis.LivekitClient.LocalParticipant.prototype;
-    const original = prototype.sendChatMessage;
-    prototype.sendChatMessage = async function (text, ...args) {
+  await wrapLocalParticipantMethod(page, "sendChatMessage", (original) =>
+    async function (text, ...args) {
       const message = await original.call(this, text, ...args);
       if (text === "first chat λ") {
         await this.editChatMessage("edited first chat λ", message);
       }
       return message;
-    };
-  });
+    },
+  );
 }
 
 test("chat messages preserve order, sender identity, timing, and cleanup", async ({

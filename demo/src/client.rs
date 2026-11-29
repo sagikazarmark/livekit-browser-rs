@@ -509,6 +509,7 @@ fn rpc_failure_label(kind: RpcFailureKind) -> &'static str {
         RpcFailureKind::RemoteParticipantDisconnected => "remoteParticipantDisconnected",
         RpcFailureKind::ResponsePayloadTooLarge => "responsePayloadTooLarge",
         RpcFailureKind::SendFailed => "sendFailed",
+        RpcFailureKind::ConnectionClosed => "connectionClosed",
         RpcFailureKind::ApplicationDefined => "applicationDefined",
         _ => "unknown",
     }
