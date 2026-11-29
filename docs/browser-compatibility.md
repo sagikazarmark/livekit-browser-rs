@@ -118,6 +118,17 @@ The wrapper does not promise a particular display-audio source, codec, bitrate, 
 output selector, or autoplay result. These are browser, operating-system, hardware, and policy
 capabilities. Transcription Segments are unavailable when the exact SDK lacks its normalized event.
 
+Since `livekit-client` 2.25, Transcription Segments come only from `lk.transcription` text streams:
+the SDK ignores the legacy `transcription` data packet. A segment built from a stream has no start
+or end time (both `0`) and no language; the stream's `lk.segment_id`, `lk.transcribed_track_id` and
+`lk.transcription_final` attributes give its identity, track and finality, and the speaker is the
+sender, or the participant whose `lk.publish_on_behalf` attribute names the sender.
+
+Since `livekit-client` 2.24, data streams, Participant RPC and chat are Room extensions whose methods
+are copied onto each Room and Local Participant instance rather than defined on the prototypes.
+`BrowserClient::initialize` constructs no Room, so it validates only prototype and static methods; a
+missing extension method is reported by `join`, before any Room Session state exists.
+
 The optional `raw-js` feature is deliberately unstable. Raw objects can bypass mutation queues and
 error classification, desynchronize Room Snapshots, replace or stop media behind Rust handles,
 remove listeners, retain terminal JavaScript objects, and invalidate attachments or Audio Analysers.

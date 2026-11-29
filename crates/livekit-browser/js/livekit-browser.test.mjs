@@ -129,17 +129,14 @@ function contractSdk() {
     constructor() {
       Object.assign(this, Room.instance);
       this.localParticipant = Object.assign(new LocalParticipant(), LocalParticipant.instance);
-      Room.disposed = false;
-    }
-
-    dispose() {
-      Room.disposed = true;
+      Room.constructed += 1;
     }
   }
   for (const method of ["on", "off", "removeAllListeners", "getSid"]) {
     Room.prototype[method] = () => {};
   }
   Room.getLocalDevices = () => {};
+  Room.constructed = 0;
   Room.instance = Object.fromEntries(ROOM_INSTANCE_METHODS.map((method) => [method, () => {}]));
   const localTrackMethods = [
     "on",
@@ -224,7 +221,6 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
     "createLocalScreenTracks",
     "Room.getLocalDevices",
     ...["on", "off", "removeAllListeners", "getSid"].map((method) => `Room.prototype.${method}`),
-    ...ROOM_INSTANCE_METHODS.map((method) => `Room.instance.${method}`),
     ...[
       "publishTrack",
       "unpublishTrack",
@@ -233,7 +229,6 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
       "setAttributes",
       "publishData",
     ].map((method) => `LocalParticipant.prototype.${method}`),
-    ...LOCAL_PARTICIPANT_INSTANCE_METHODS.map((method) => `LocalParticipant.instance.${method}`),
     ...["LocalAudioTrack", "LocalVideoTrack"].flatMap((track) =>
       [
         "on",
@@ -270,13 +265,12 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
     const sdk = contractSdk();
     deletePath(sdk, path);
     globalThis.LivekitClient = sdk;
-    const displayPath = path.replace(".prototype", "").replace(".instance", "");
+    const displayPath = path.replace(".prototype", "");
     assert.throws(
       () => adapter.inspectBrowserRuntime("2.25.0"),
       new RegExp(`LivekitClient\\.${displayPath.replaceAll(".", "\\.")} is not a function`),
       path,
     );
-    if (path.includes(".instance.")) assert.equal(sdk.Room.disposed, true, `${path} probe room`);
   }
   for (const event of REQUIRED_ROOM_EVENTS) {
     const sdk = contractSdk();
@@ -294,6 +288,21 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
   const inspected = adapter.inspectBrowserRuntime("2.25.0");
   assert.equal(inspected.status, "ready");
   assert.equal(inspected.capabilities.transcription, false);
+  assert.equal(optionalTranscription.Room.constructed, 0, "preflight constructs no Room");
+
+  // Methods installed per instance cannot be seen without a Room; createRoom checks them.
+  for (const [owner, methods] of [
+    ["Room", ROOM_INSTANCE_METHODS],
+    ["LocalParticipant", LOCAL_PARTICIPANT_INSTANCE_METHODS],
+  ]) {
+    for (const method of methods) {
+      const sdk = contractSdk();
+      delete sdk[owner].instance[method];
+      globalThis.LivekitClient = sdk;
+      assert.equal(adapter.inspectBrowserRuntime("2.25.0").status, "ready", method);
+      assert.equal(sdk.Room.constructed, 0, method);
+    }
+  }
 });
 
 test("room events discard the initial burst, batch updates, and cancel delivery on disposal", async () => {
@@ -1048,6 +1057,27 @@ test("validates constructor-installed Room methods before registering Room state
   assert.throws(
     () => adapter.createRoom({}),
     /LivekitClient\.Room\.startAudio is not a function/,
+  );
+});
+
+test("createRoom rejects a room whose extensions did not install a method", () => {
+  // livekit-client 2.24+ copies extension methods onto each instance; a room missing one
+  // (here `streamText`) is rejected before any Room state is registered.
+  const sdk = contractSdk();
+  delete sdk.LocalParticipant.instance.streamText;
+  const Room = sdk.Room;
+  sdk.Room = class extends Room {
+    constructor(...args) {
+      super(...args);
+      this.connect = async () => {};
+      this.disconnect = async () => {};
+      this.startAudio = async () => {};
+    }
+  };
+  globalThis.LivekitClient = sdk;
+  assert.throws(
+    () => adapter.createRoom({}),
+    /LivekitClient\.LocalParticipant instance\.streamText is not a function/,
   );
 });
 

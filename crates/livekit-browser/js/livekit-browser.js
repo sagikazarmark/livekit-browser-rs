@@ -187,27 +187,6 @@ function requireStringValues(target, name, values) {
     }
   }
 }
-function requireRoomExtensionMethods(sdk) {
-  const room = new sdk.Room();
-  try {
-    requireMethods(room, "Room", [
-      "registerTextStreamHandler",
-      "unregisterTextStreamHandler",
-      "registerByteStreamHandler",
-      "unregisterByteStreamHandler",
-      "registerRpcMethod",
-      "unregisterRpcMethod"
-    ]);
-    requireMethods(room.localParticipant, "LocalParticipant", [
-      "sendChatMessage",
-      "streamText",
-      "streamBytes",
-      "performRpc"
-    ]);
-  } finally {
-    if (typeof room.dispose === "function") room.dispose();
-  }
-}
 function inspectBrowserRuntime(expectedVersion) {
   const sdk = globalThis.LivekitClient;
   if (!sdk) return { status: "sdkMissing" };
@@ -302,7 +281,6 @@ function inspectBrowserRuntime(expectedVersion) {
     throw new TypeError("LivekitClient.DataPacket_Kind reliable and lossy values are invalid");
   }
   if (!sdk.isBrowserSupported()) return { status: "unsupportedBrowser" };
-  requireRoomExtensionMethods(sdk);
   const mediaDevices = globalThis.navigator?.mediaDevices;
   const mediaElement = globalThis.HTMLMediaElement?.prototype;
   return {

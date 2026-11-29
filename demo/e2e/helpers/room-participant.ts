@@ -91,15 +91,28 @@ export async function wrapLocalParticipantMethod(
   method: string,
   wrap: (original: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown,
 ) {
+  await wrapInstanceMethod(page, "localParticipant", method, wrap);
+}
+
+/**
+ * Wraps one method of every Room (`owner` "room") or of its Local Participant
+ * ("localParticipant") the page constructs after this call. See `wrapLocalParticipantMethod`.
+ */
+export async function wrapInstanceMethod(
+  page: Page,
+  owner: "room" | "localParticipant",
+  method: string,
+  wrap: (original: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown,
+) {
   await page.evaluate(
-    ({ method, wrapSource }) => {
+    ({ owner, method, wrapSource }) => {
       const wrap = (0, eval)(`(${wrapSource})`);
       const OriginalRoom = globalThis.LivekitClient.Room;
       const InstrumentedRoom = new Proxy(OriginalRoom, {
         construct(target, args) {
           const room = Reflect.construct(target, args);
-          const participant = room.localParticipant;
-          participant[method] = wrap(participant[method]);
+          const instance = owner === "room" ? room : room.localParticipant;
+          instance[method] = wrap(instance[method]);
           return room;
         },
       });
@@ -109,7 +122,7 @@ export async function wrapLocalParticipantMethod(
         },
       });
     },
-    { method, wrapSource: wrap.toString() },
+    { owner, method, wrapSource: wrap.toString() },
   );
 }
 

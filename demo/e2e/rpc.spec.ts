@@ -1,22 +1,24 @@
 import { expect, test } from "@playwright/test";
-import { openRoomParticipant } from "./helpers/room-participant";
+import { openRoomParticipant, wrapInstanceMethod } from "./helpers/room-participant";
 
 async function instrumentRpcRegistration(page) {
+  // Since livekit-client 2.24 these are installed on each Room instance, not its prototype.
   await page.evaluate(() => {
-    const prototype = globalThis.LivekitClient.Room.prototype;
-    const register = prototype.registerRpcMethod;
-    const unregister = prototype.unregisterRpcMethod;
     globalThis.__rpcRegistrations = 0;
     globalThis.__rpcUnregistrations = 0;
-    prototype.registerRpcMethod = function (...args) {
+  });
+  await wrapInstanceMethod(page, "room", "registerRpcMethod", (register) =>
+    function (...args) {
       globalThis.__rpcRegistrations += 1;
       return register.apply(this, args);
-    };
-    prototype.unregisterRpcMethod = function (...args) {
+    },
+  );
+  await wrapInstanceMethod(page, "room", "unregisterRpcMethod", (unregister) =>
+    function (...args) {
       globalThis.__rpcUnregistrations += 1;
       return unregister.apply(this, args);
-    };
-  });
+    },
+  );
 }
 
 test("Participant RPC exchanges text and bytes without entering Room Events", async ({
