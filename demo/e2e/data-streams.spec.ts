@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openRoomParticipant } from "./helpers/room-participant";
+import { openRoomParticipant, wrapLocalParticipantMethod } from "./helpers/room-participant";
 
 const TEXT_CHUNKS = 128;
 const BYTE_CHUNKS = 128;
@@ -19,22 +19,22 @@ for (let index = 0; index < BYTE_CHUNKS; index += 1) {
 
 async function instrumentDataStreamOpening(page) {
   await page.evaluate(() => {
-    const prototype = globalThis.LivekitClient.LocalParticipant.prototype;
-    const original = prototype.streamText;
     globalThis.__textStreamOpenCalls = 0;
-    prototype.streamText = function (...args) {
+  });
+  await wrapLocalParticipantMethod(page, "streamText", (original) =>
+    function (...args) {
       globalThis.__textStreamOpenCalls += 1;
       return original.apply(this, args);
-    };
-  });
+    },
+  );
 }
 
 async function failFirstTextWrite(page) {
   await page.evaluate(() => {
-    const prototype = globalThis.LivekitClient.LocalParticipant.prototype;
-    const original = prototype.streamText;
     globalThis.__streamWriterReleaseCalls = 0;
-    prototype.streamText = async function (...args) {
+  });
+  await wrapLocalParticipantMethod(page, "streamText", (original) =>
+    async function (...args) {
       const writer = await original.apply(this, args);
       const originalRelease = writer.defaultWriter.releaseLock.bind(writer.defaultWriter);
       writer.defaultWriter.releaseLock = () => {
@@ -43,19 +43,19 @@ async function failFirstTextWrite(page) {
       };
       await writer.defaultWriter.abort(new Error("injected stream sink failure"));
       return writer;
-    };
-  });
+    },
+  );
 }
 
 async function stallFirstTextWrite(page) {
   await page.evaluate(() => {
-    const prototype = globalThis.LivekitClient.LocalParticipant.prototype;
-    const original = prototype.streamText;
     globalThis.__stalledTextWriteCalls = 0;
     globalThis.__stalledTextWriteGate = new Promise((resolve) => {
       globalThis.__releaseStalledTextWrite = resolve;
     });
-    prototype.streamText = async function (...args) {
+  });
+  await wrapLocalParticipantMethod(page, "streamText", (original) =>
+    async function (...args) {
       const writer = await original.apply(this, args);
       const originalWrite = writer.write.bind(writer);
       writer.write = async (chunk) => {
@@ -64,8 +64,8 @@ async function stallFirstTextWrite(page) {
         return originalWrite(chunk);
       };
       return writer;
-    };
-  });
+    },
+  );
 }
 
 test("large text and byte streams preserve payloads and sender backpressure", async ({

@@ -44,7 +44,7 @@ observe room state without writing JavaScript.
 - The `wasm32-unknown-unknown` target. These crates are browser-only; they compile for host targets
   so tests and tooling work, but every operation returns `Error::UnsupportedTarget` there.
 - A secure context for media capture: HTTPS, or the `localhost` origin browsers treat specially.
-- **A host page that loads `livekit-client` 2.20.1 as a UMD bundle.** See below.
+- **A host page that loads `livekit-client` 2.25.0 as a UMD bundle.** See below.
 
 ## Installation
 
@@ -57,7 +57,7 @@ loads, and the version must match exactly. Add the SDK as an application depende
 UMD artifact:
 
 ```sh
-npm install livekit-client@2.20.1
+npm install livekit-client@2.25.0
 ```
 
 ```html

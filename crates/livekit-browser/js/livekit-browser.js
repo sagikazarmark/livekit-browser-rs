@@ -217,29 +217,14 @@ function inspectBrowserRuntime(expectedVersion) {
     "createLocalScreenTracks"
   ]);
   requireMethods(sdk.Room, "Room", ["getLocalDevices"]);
-  requireMethods(sdk.Room.prototype, "Room", [
-    "on",
-    "off",
-    "removeAllListeners",
-    "getSid",
-    "registerTextStreamHandler",
-    "unregisterTextStreamHandler",
-    "registerByteStreamHandler",
-    "unregisterByteStreamHandler",
-    "registerRpcMethod",
-    "unregisterRpcMethod"
-  ]);
+  requireMethods(sdk.Room.prototype, "Room", ["on", "off", "removeAllListeners", "getSid"]);
   requireMethods(sdk.LocalParticipant.prototype, "LocalParticipant", [
     "publishTrack",
     "unpublishTrack",
     "setTrackSubscriptionPermissions",
     "setMetadata",
     "setAttributes",
-    "publishData",
-    "sendChatMessage",
-    "streamText",
-    "streamBytes",
-    "performRpc"
+    "publishData"
   ]);
   for (const track of ["LocalAudioTrack", "LocalVideoTrack"]) {
     requireMethods(sdk[track].prototype, track, [

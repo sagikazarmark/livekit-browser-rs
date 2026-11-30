@@ -9,7 +9,7 @@ test("Dioxus WASM joins and leaves a LiveKit Room Session", async ({ page }) => 
   const sdkScript = page.locator('script[src$="/livekit-client.umd.min.js"]');
   const sdkUrl = new URL(await sdkScript.getAttribute("src"), page.url());
   expect(sdkUrl.origin).toBe(new URL(page.url()).origin);
-  expect(await page.evaluate(() => window.LivekitClient?.version)).toBe("2.20.1");
+  expect(await page.evaluate(() => window.LivekitClient?.version)).toBe("2.25.0");
   await page.getByRole("button", { name: "Join room" }).click();
   await expect(page.locator("#connection-state")).toHaveText("connected", { timeout: 30_000 });
   await expect(page.locator("#camera-state")).toHaveText("off");

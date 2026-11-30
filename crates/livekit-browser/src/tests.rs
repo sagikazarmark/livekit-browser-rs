@@ -1340,6 +1340,7 @@ fn rpc_failures_have_stable_actionable_categories() {
         (1503, RpcFailureKind::RemoteParticipantDisconnected),
         (1504, RpcFailureKind::ResponsePayloadTooLarge),
         (1505, RpcFailureKind::SendFailed),
+        (1506, RpcFailureKind::ConnectionClosed),
         (2001, RpcFailureKind::ApplicationDefined),
         (1000, RpcFailureKind::ApplicationDefined),
     ] {

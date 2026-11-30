@@ -69,18 +69,12 @@ export function inspectBrowserRuntime(expectedVersion: string): RuntimeInspectio
     "createLocalScreenTracks",
   ]);
   requireMethods(sdk.Room, "Room", ["getLocalDevices"]);
-  requireMethods(sdk.Room.prototype, "Room", [
-    "on",
-    "off",
-    "removeAllListeners",
-    "getSid",
-    "registerTextStreamHandler",
-    "unregisterTextStreamHandler",
-    "registerByteStreamHandler",
-    "unregisterByteStreamHandler",
-    "registerRpcMethod",
-    "unregisterRpcMethod",
-  ]);
+  // Since 2.24 `Room` is `CoreRoom` plus extensions, and extension methods (data stream
+  // handlers, Participant RPC, chat, `streamText`, `streamBytes`, `performRpc`) are copied onto
+  // each Room and Local Participant instance when the room is constructed. Initialization creates
+  // no room, so only prototype methods are checked here; `createRoom` checks the instance ones
+  // before any Room state is registered.
+  requireMethods(sdk.Room.prototype, "Room", ["on", "off", "removeAllListeners", "getSid"]);
   requireMethods(sdk.LocalParticipant.prototype, "LocalParticipant", [
     "publishTrack",
     "unpublishTrack",
@@ -88,10 +82,6 @@ export function inspectBrowserRuntime(expectedVersion: string): RuntimeInspectio
     "setMetadata",
     "setAttributes",
     "publishData",
-    "sendChatMessage",
-    "streamText",
-    "streamBytes",
-    "performRpc",
   ]);
   for (const track of ["LocalAudioTrack", "LocalVideoTrack"]) {
     requireMethods(sdk[track].prototype, track, [

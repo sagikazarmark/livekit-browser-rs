@@ -112,7 +112,7 @@ test("initializes typed capabilities without requesting browser permissions", as
     userMedia: typeof navigator.mediaDevices?.getUserMedia === "function",
   }));
   await expect(runtime).toHaveAttribute("data-state", "ready");
-  await expect(runtime).toHaveAttribute("data-sdk-version", "2.20.1");
+  await expect(runtime).toHaveAttribute("data-sdk-version", "2.25.0");
   await expect(runtime).toHaveAttribute("data-webrtc", "true");
   await expect(runtime).toHaveAttribute("data-secure-context", "true");
   await expect(runtime).toHaveAttribute("data-user-media", String(browserCapabilities.userMedia));
@@ -249,7 +249,7 @@ for (const scenario of [
         return property === "version" ? "2.20.0" : Reflect.get(target, property, receiver);
       },
     });`,
-    error: "expected livekit-client 2.20.1, found 2.20.0",
+    error: "expected livekit-client 2.25.0, found 2.20.0",
   },
   {
     name: "an unsupported required capability",
@@ -263,23 +263,12 @@ for (const scenario of [
     error: "WebRTC required by LiveKit is unavailable",
   },
   {
-    name: "a missing data-stream API",
-    mutation: "delete globalThis.LivekitClient.LocalParticipant.prototype.streamText;",
-    error: "LivekitClient.LocalParticipant.streamText is not a function",
-  },
-  {
-    name: "a missing Participant RPC API",
-    mutation: "delete globalThis.LivekitClient.LocalParticipant.prototype.performRpc;",
-    error: "LivekitClient.LocalParticipant.performRpc is not a function",
-  },
-  {
-    name: "a missing chat API",
-    mutation: "delete globalThis.LivekitClient.LocalParticipant.prototype.sendChatMessage;",
-    error: "LivekitClient.LocalParticipant.sendChatMessage is not a function",
-  },
-  {
     name: "a missing device enumeration API",
-    mutation: "delete globalThis.LivekitClient.Room.getLocalDevices;",
+    // Since 2.24 the static is inherited from CoreRoom, so shadow it rather than delete it.
+    mutation: `Object.defineProperty(globalThis.LivekitClient.Room, "getLocalDevices", {
+      configurable: true,
+      value: undefined,
+    });`,
     error: "LivekitClient.Room.getLocalDevices is not a function",
   },
   {
@@ -324,5 +313,75 @@ for (const scenario of [
     await expect(page.locator("#camera-state")).toHaveText("off");
     await expect(page.locator("#microphone-state")).toHaveText("off");
     await expectNoRuntimeMutations(page);
+  });
+}
+
+// Since livekit-client 2.24, data streams, Participant RPC and chat are Room extensions whose
+// methods are copied onto each Room and Local Participant instance. Initialization creates no
+// Room, so a missing extension method surfaces when joining, before any Room state exists.
+for (const scenario of [
+  {
+    name: "data-stream API",
+    target: "localParticipant",
+    method: "streamText",
+    error: "LivekitClient.LocalParticipant instance.streamText is not a function",
+  },
+  {
+    name: "Participant RPC API",
+    target: "localParticipant",
+    method: "performRpc",
+    error: "LivekitClient.LocalParticipant instance.performRpc is not a function",
+  },
+  {
+    name: "chat API",
+    target: "localParticipant",
+    method: "sendChatMessage",
+    error: "LivekitClient.LocalParticipant instance.sendChatMessage is not a function",
+  },
+  {
+    name: "data-stream handler API",
+    target: "room",
+    method: "registerTextStreamHandler",
+    error: "LivekitClient.Room.registerTextStreamHandler is not a function",
+  },
+]) {
+  test(`fails at join, before Room state, for a missing ${scenario.name}`, async ({ page }) => {
+    await trackRuntimeMutations(page);
+    await mutateLoadedSdk(
+      page,
+      `{
+        const Room = globalThis.LivekitClient.Room;
+        const WithoutExtension = new Proxy(Room, {
+          construct(target, args, newTarget) {
+            const room = Reflect.construct(target, args, newTarget);
+            const owner = ${JSON.stringify(scenario.target)} === "room" ? room : room.localParticipant;
+            Object.defineProperty(owner, ${JSON.stringify(scenario.method)}, { configurable: true, value: undefined });
+            return room;
+          },
+        });
+        globalThis.LivekitClient = new Proxy(globalThis.LivekitClient, {
+          get(target, property, receiver) {
+            return property === "Room" ? WithoutExtension : Reflect.get(target, property, receiver);
+          },
+        });
+      }`,
+    );
+
+    await page.goto("/");
+    await expect(page.locator("#browser-runtime")).toHaveAttribute("data-state", "ready");
+    await page.getByLabel("Room name").fill(`missing-extension-${Date.now()}`);
+    await page.getByLabel("Your identity").fill("missing-extension");
+    await page.getByRole("button", { name: "Join room" }).click();
+
+    await expect(page.locator(".notice.error")).toContainText(scenario.error);
+    await expect(page.locator("#connection-state")).toHaveText("disconnected");
+    await expect(page.locator("#camera-state")).toHaveText("off");
+    await expect(page.locator("#microphone-state")).toHaveText("off");
+    expect(await page.evaluate(() => window.__livekitRuntimeCalls)).toMatchObject({
+      displayCapture: 0,
+      mediaRecorder: 0,
+      sdkMedia: 0,
+      userMedia: 0,
+    });
   });
 }

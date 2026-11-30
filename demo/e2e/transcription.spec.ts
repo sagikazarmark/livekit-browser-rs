@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
 import { createHmac } from "node:crypto";
-import { DataPacket, DataPacket_Kind, Transcription, TranscriptionSegment } from "@livekit/protocol";
 import { openRoomParticipant } from "./helpers/room-participant";
 
 function base64Url(value) {
@@ -51,45 +50,28 @@ async function exposeLiveKitRoom(page) {
   });
 }
 
-function encodeTranscription(trackId, text, final, sequence) {
-  return Array.from(
-    new DataPacket({
-      kind: DataPacket_Kind.RELIABLE,
-      sequence,
-      destinationIdentities: ["transcription-receiver"],
-      value: {
-        case: "transcription",
-        value: new Transcription({
-          transcribedParticipantIdentity: "transcription-source",
-          trackId,
-          segments: [
-            new TranscriptionSegment({
-              id: "segment-1",
-              text,
-              language: "en-US",
-              startTime: 120n,
-              endTime: 540n,
-              final,
-            }),
-          ],
-        }),
-      },
-    }).toBinary(),
+// Since livekit-client 2.25 transcriptions arrive as `lk.transcription` text streams, and the SDK
+// ignores the legacy `transcription` data packet. Each stream is one update of a segment:
+// `lk.segment_id` names the segment, `lk.transcribed_track_id` the transcribed track and
+// `lk.transcription_final` whether the text is final. Stream-built segments carry no start or
+// end time and no language.
+async function streamTranscription(page, trackId, text, final) {
+  await page.evaluate(
+    async ({ trackId, text, final }) => {
+      const writer = await globalThis.__transcriptionTestRoom.localParticipant.streamText({
+        topic: "lk.transcription",
+        destinationIdentities: ["transcription-receiver"],
+        attributes: {
+          "lk.segment_id": "segment-1",
+          "lk.transcribed_track_id": trackId,
+          "lk.transcription_final": String(final),
+        },
+      });
+      await writer.write(text);
+      await writer.close();
+    },
+    { trackId, text, final },
   );
-}
-
-async function sendTranscription(page, bytes) {
-  await page.evaluate(async (encoded) => {
-    const packet = {
-      sequence: 0,
-      value: { case: "transcription" },
-      toBinary: () => Uint8Array.from(encoded),
-    };
-    await globalThis.__transcriptionTestRoom.engine.sendDataPacket(
-      packet,
-      globalThis.LivekitClient.DataPacket_Kind.RELIABLE,
-    );
-  }, bytes);
 }
 
 async function emitTranscriptionWithoutResolvedSource(page) {
@@ -149,6 +131,7 @@ test("transcription segments replace interim text and clean up with their source
     baseURL,
     room,
     identity: "transcription-source",
+    prepare: exposeLiveKitRoom,
   });
   const receiver = await openRoomParticipant({
     browser,
@@ -209,14 +192,10 @@ test("transcription segments replace interim text and clean up with their source
       globalThis.__transcriptionTestSource = { participant, publication };
       return publication.trackSid;
     });
-    await sendTranscription(
-      emitter.page,
-      encodeTranscription(trackSid, "hello wor", false, 1),
-    );
-    await sendTranscription(
-      emitter.page,
-      encodeTranscription(trackSid, "hello world", true, 2),
-    );
+    // The transcribed participant streams its own segments, so the speaker and the track
+    // resolve to the source without an agent delegation attribute.
+    await streamTranscription(source.page, trackSid, "hello wor", false);
+    await streamTranscription(source.page, trackSid, "hello world", true);
 
     await expect(transcriptions).toHaveAttribute("data-count", "2");
     await expect(transcriptions).toHaveAttribute("data-ids", "segment-1|segment-1");
@@ -229,9 +208,9 @@ test("transcription segments replace interim text and clean up with their source
       "data-track-publication-sids",
       `${trackSid}|${trackSid}`,
     );
-    await expect(transcriptions).toHaveAttribute("data-start-times", "120|120");
-    await expect(transcriptions).toHaveAttribute("data-end-times", "540|540");
-    await expect(transcriptions).toHaveAttribute("data-languages", "en-US|en-US");
+    await expect(transcriptions).toHaveAttribute("data-start-times", "0|0");
+    await expect(transcriptions).toHaveAttribute("data-end-times", "0|0");
+    await expect(transcriptions).toHaveAttribute("data-languages", "|");
     await expect(transcriptions).toHaveAttribute("data-finals", "false|true");
     await expect(transcriptions).toHaveAttribute(
       "data-first-received-times",

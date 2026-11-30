@@ -95,22 +95,25 @@ function contractClass(methods, staticMethods = []) {
   return Contract;
 }
 
+// Methods livekit-client 2.24+ copies onto each instance from its room extensions, rather
+// than defining on the prototype. The mock installs them the same way; a test removes one by
+// deleting it from the class's `instance` table.
+const ROOM_INSTANCE_METHODS = [
+  "registerTextStreamHandler",
+  "unregisterTextStreamHandler",
+  "registerByteStreamHandler",
+  "unregisterByteStreamHandler",
+  "registerRpcMethod",
+  "unregisterRpcMethod",
+];
+const LOCAL_PARTICIPANT_INSTANCE_METHODS = [
+  "sendChatMessage",
+  "streamText",
+  "streamBytes",
+  "performRpc",
+];
+
 function contractSdk() {
-  const Room = contractClass(
-    [
-      "on",
-      "off",
-      "removeAllListeners",
-      "getSid",
-      "registerTextStreamHandler",
-      "unregisterTextStreamHandler",
-      "registerByteStreamHandler",
-      "unregisterByteStreamHandler",
-      "registerRpcMethod",
-      "unregisterRpcMethod",
-    ],
-    ["getLocalDevices"],
-  );
   const LocalParticipant = contractClass([
     "publishTrack",
     "unpublishTrack",
@@ -118,11 +121,23 @@ function contractSdk() {
     "setMetadata",
     "setAttributes",
     "publishData",
-    "sendChatMessage",
-    "streamText",
-    "streamBytes",
-    "performRpc",
   ]);
+  LocalParticipant.instance = Object.fromEntries(
+    LOCAL_PARTICIPANT_INSTANCE_METHODS.map((method) => [method, () => {}]),
+  );
+  class Room {
+    constructor() {
+      Object.assign(this, Room.instance);
+      this.localParticipant = Object.assign(new LocalParticipant(), LocalParticipant.instance);
+      Room.constructed += 1;
+    }
+  }
+  for (const method of ["on", "off", "removeAllListeners", "getSid"]) {
+    Room.prototype[method] = () => {};
+  }
+  Room.getLocalDevices = () => {};
+  Room.constructed = 0;
+  Room.instance = Object.fromEntries(ROOM_INSTANCE_METHODS.map((method) => [method, () => {}]));
   const localTrackMethods = [
     "on",
     "off",
@@ -137,7 +152,7 @@ function contractSdk() {
   ];
   const remoteTrackMethods = ["on", "off", "attach", "detach", "getReceiverStats"];
   return {
-    version: "2.20.1",
+    version: "2.25.0",
     Room,
     LocalParticipant,
     LocalAudioTrack: contractClass(localTrackMethods),
@@ -171,8 +186,8 @@ function deletePath(target, path) {
 test("preflights and preserves raw identity against the pinned LiveKit UMD", () => {
   globalThis.LivekitClient = pinnedSdk;
 
-  assert.equal(pinnedSdk.version, "2.20.1");
-  assert.doesNotThrow(() => adapter.inspectBrowserRuntime("2.20.1"));
+  assert.equal(pinnedSdk.version, "2.25.0");
+  assert.doesNotThrow(() => adapter.inspectBrowserRuntime("2.25.0"));
 
   const roomId = adapter.createRoom({});
   const room = adapter.rawRoom(roomId);
@@ -183,7 +198,7 @@ test("preflights and preserves raw identity against the pinned LiveKit UMD", () 
 
 test("preflights every inspectable LiveKit SDK contract before mutation", () => {
   globalThis.LivekitClient = contractSdk();
-  assert.equal(adapter.inspectBrowserRuntime("2.20.1").status, "ready");
+  assert.equal(adapter.inspectBrowserRuntime("2.25.0").status, "ready");
 
   const constructors = [
     "Room",
@@ -205,18 +220,7 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
     "createLocalVideoTrack",
     "createLocalScreenTracks",
     "Room.getLocalDevices",
-    ...[
-      "on",
-      "off",
-      "removeAllListeners",
-      "getSid",
-      "registerTextStreamHandler",
-      "unregisterTextStreamHandler",
-      "registerByteStreamHandler",
-      "unregisterByteStreamHandler",
-      "registerRpcMethod",
-      "unregisterRpcMethod",
-    ].map((method) => `Room.prototype.${method}`),
+    ...["on", "off", "removeAllListeners", "getSid"].map((method) => `Room.prototype.${method}`),
     ...[
       "publishTrack",
       "unpublishTrack",
@@ -224,10 +228,6 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
       "setMetadata",
       "setAttributes",
       "publishData",
-      "sendChatMessage",
-      "streamText",
-      "streamBytes",
-      "performRpc",
     ].map((method) => `LocalParticipant.prototype.${method}`),
     ...["LocalAudioTrack", "LocalVideoTrack"].flatMap((track) =>
       [
@@ -256,7 +256,7 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
     delete sdk[constructor];
     globalThis.LivekitClient = sdk;
     assert.throws(
-      () => adapter.inspectBrowserRuntime("2.20.1"),
+      () => adapter.inspectBrowserRuntime("2.25.0"),
       new RegExp(`LivekitClient\\.${constructor} is not a constructor`),
       constructor,
     );
@@ -267,7 +267,7 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
     globalThis.LivekitClient = sdk;
     const displayPath = path.replace(".prototype", "");
     assert.throws(
-      () => adapter.inspectBrowserRuntime("2.20.1"),
+      () => adapter.inspectBrowserRuntime("2.25.0"),
       new RegExp(`LivekitClient\\.${displayPath.replaceAll(".", "\\.")} is not a function`),
       path,
     );
@@ -277,7 +277,7 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
     delete sdk.RoomEvent[event];
     globalThis.LivekitClient = sdk;
     assert.throws(
-      () => adapter.inspectBrowserRuntime("2.20.1"),
+      () => adapter.inspectBrowserRuntime("2.25.0"),
       new RegExp(`LivekitClient\\.RoomEvent\\.${event} is not a string`),
       event,
     );
@@ -285,9 +285,24 @@ test("preflights every inspectable LiveKit SDK contract before mutation", () => 
 
   const optionalTranscription = contractSdk();
   globalThis.LivekitClient = optionalTranscription;
-  const inspected = adapter.inspectBrowserRuntime("2.20.1");
+  const inspected = adapter.inspectBrowserRuntime("2.25.0");
   assert.equal(inspected.status, "ready");
   assert.equal(inspected.capabilities.transcription, false);
+  assert.equal(optionalTranscription.Room.constructed, 0, "preflight constructs no Room");
+
+  // Methods installed per instance cannot be seen without a Room; createRoom checks them.
+  for (const [owner, methods] of [
+    ["Room", ROOM_INSTANCE_METHODS],
+    ["LocalParticipant", LOCAL_PARTICIPANT_INSTANCE_METHODS],
+  ]) {
+    for (const method of methods) {
+      const sdk = contractSdk();
+      delete sdk[owner].instance[method];
+      globalThis.LivekitClient = sdk;
+      assert.equal(adapter.inspectBrowserRuntime("2.25.0").status, "ready", method);
+      assert.equal(sdk.Room.constructed, 0, method);
+    }
+  }
 });
 
 test("room events discard the initial burst, batch updates, and cancel delivery on disposal", async () => {
@@ -1042,6 +1057,27 @@ test("validates constructor-installed Room methods before registering Room state
   assert.throws(
     () => adapter.createRoom({}),
     /LivekitClient\.Room\.startAudio is not a function/,
+  );
+});
+
+test("createRoom rejects a room whose extensions did not install a method", () => {
+  // livekit-client 2.24+ copies extension methods onto each instance; a room missing one
+  // (here `streamText`) is rejected before any Room state is registered.
+  const sdk = contractSdk();
+  delete sdk.LocalParticipant.instance.streamText;
+  const Room = sdk.Room;
+  sdk.Room = class extends Room {
+    constructor(...args) {
+      super(...args);
+      this.connect = async () => {};
+      this.disconnect = async () => {};
+      this.startAudio = async () => {};
+    }
+  };
+  globalThis.LivekitClient = sdk;
+  assert.throws(
+    () => adapter.createRoom({}),
+    /LivekitClient\.LocalParticipant instance\.streamText is not a function/,
   );
 });
 

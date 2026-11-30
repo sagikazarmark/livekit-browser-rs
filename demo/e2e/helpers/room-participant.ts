@@ -77,6 +77,55 @@ async function installDeterministicMedia(page: Page, browserName: string) {
   });
 }
 
+/**
+ * Wraps one Local Participant method on every Room the page constructs after this call.
+ *
+ * Since livekit-client 2.24, extension methods such as `sendChatMessage`, `streamText`,
+ * `streamBytes` and `performRpc` are copied onto each instance when the Room is constructed,
+ * not defined on `LocalParticipant.prototype`, so patching the prototype no longer intercepts
+ * them. `wrap` runs in the page: it receives the instance's original method and returns the
+ * replacement, and it may only reach page globals, not values from the test's scope.
+ */
+export async function wrapLocalParticipantMethod(
+  page: Page,
+  method: string,
+  wrap: (original: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown,
+) {
+  await wrapInstanceMethod(page, "localParticipant", method, wrap);
+}
+
+/**
+ * Wraps one method of every Room (`owner` "room") or of its Local Participant
+ * ("localParticipant") the page constructs after this call. See `wrapLocalParticipantMethod`.
+ */
+export async function wrapInstanceMethod(
+  page: Page,
+  owner: "room" | "localParticipant",
+  method: string,
+  wrap: (original: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown,
+) {
+  await page.evaluate(
+    ({ owner, method, wrapSource }) => {
+      const wrap = (0, eval)(`(${wrapSource})`);
+      const OriginalRoom = globalThis.LivekitClient.Room;
+      const InstrumentedRoom = new Proxy(OriginalRoom, {
+        construct(target, args) {
+          const room = Reflect.construct(target, args);
+          const instance = owner === "room" ? room : room.localParticipant;
+          instance[method] = wrap(instance[method]);
+          return room;
+        },
+      });
+      globalThis.LivekitClient = new Proxy(globalThis.LivekitClient, {
+        get(target, property, receiver) {
+          return property === "Room" ? InstrumentedRoom : Reflect.get(target, property, receiver);
+        },
+      });
+    },
+    { owner, method, wrapSource: wrap.toString() },
+  );
+}
+
 export async function openRoomParticipant({
   browser,
   browserName,

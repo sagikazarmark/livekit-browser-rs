@@ -43,7 +43,7 @@ The application, rather than the Rust crate, owns the exact JavaScript dependenc
 
 ```sh
 cd demo
-npm install --save-exact livekit-client@2.20.1
+npm install --save-exact livekit-client@2.25.0
 ```
 
 Commit both `package.json` and `package-lock.json`. Copy
@@ -60,7 +60,7 @@ The UMD script must load synchronously before the WASM bootstrap. The Dioxus exa
 script = ["/livekit-client.umd.min.js"]
 ```
 
-`BrowserClient::initialize` checks `globalThis.LivekitClient`, requires version `2.20.1`, validates
+`BrowserClient::initialize` checks `globalThis.LivekitClient`, requires version `2.25.0`, validates
 every required exported constructor, method, event, enum, and WebRTC capability, and only then
 installs client state. LiveKit defines `connect`, `disconnect`, and `startAudio` as Room-instance
 fields rather than prototype methods, so the wrapper validates those immediately after Room
@@ -117,6 +117,17 @@ separate future slice because it requires application-owned worker installation 
 The wrapper does not promise a particular display-audio source, codec, bitrate, device label, audio
 output selector, or autoplay result. These are browser, operating-system, hardware, and policy
 capabilities. Transcription Segments are unavailable when the exact SDK lacks its normalized event.
+
+Since `livekit-client` 2.25, Transcription Segments come only from `lk.transcription` text streams:
+the SDK ignores the legacy `transcription` data packet. A segment built from a stream has no start
+or end time (both `0`) and no language; the stream's `lk.segment_id`, `lk.transcribed_track_id` and
+`lk.transcription_final` attributes give its identity, track and finality, and the speaker is the
+sender, or the participant whose `lk.publish_on_behalf` attribute names the sender.
+
+Since `livekit-client` 2.24, data streams, Participant RPC and chat are Room extensions whose methods
+are copied onto each Room and Local Participant instance rather than defined on the prototypes.
+`BrowserClient::initialize` constructs no Room, so it validates only prototype and static methods; a
+missing extension method is reported by `join`, before any Room Session state exists.
 
 The optional `raw-js` feature is deliberately unstable. Raw objects can bypass mutation queues and
 error classification, desynchronize Room Snapshots, replace or stop media behind Rust handles,
