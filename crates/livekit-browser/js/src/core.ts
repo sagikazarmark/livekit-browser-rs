@@ -4,6 +4,7 @@ import {
 } from "./options";
 import { createDataStreamSubsystem } from "./data-streams";
 import { createParticipantRpcSubsystem } from "./participant-rpc";
+import { createPlainTextSubsystem } from "./plain-text";
 import { createLocalMediaSubsystem } from "./local-media";
 import { createRemoteMediaSubsystem } from "./remote-media";
 import { createSnapshotNormalizer } from "./snapshots";
@@ -381,6 +382,15 @@ export const {
   dropParticipantRpcInvocationDescriptor,
 } = participantRpc;
 
+const plainText = createPlainTextSubsystem({
+  getRoom: (roomId) => roomSessions.get(roomId),
+  requireDataPublishing,
+  enqueueBoundedReliableMutation: (room, mutation, timeoutMessage) =>
+    enqueueBoundedReliableDataMutation(room as RoomRecord, mutation, timeoutMessage),
+});
+
+export const { sendPlainText, registerPlainTextHandler, dropPlainTextHandler } = plainText;
+
 function releaseDataStreams(record: RoomRecord) {
   dataStreams.releaseRoom(record);
 }
@@ -420,6 +430,7 @@ function releaseRoom(record: RoomRecord): Promise<void> {
     cleanup(() => localMedia.releaseRoom(record.id));
     cleanup(() => releaseDataStreams(record));
     cleanup(() => releaseParticipantRpc(record));
+    cleanup(() => plainText.releaseRoom(record));
     cleanup(() => remoteMedia.releaseRoom(record.id));
 
     try {
@@ -464,6 +475,7 @@ export function createRoom(raw: unknown) {
       "setAttributes",
       "publishData",
       "sendChatMessage",
+      "sendText",
       "streamText",
       "streamBytes",
       "performRpc",

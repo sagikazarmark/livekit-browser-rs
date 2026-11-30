@@ -58,7 +58,7 @@ pub(super) struct BoundedQueue<T> {
 }
 
 impl<T> BoundedQueue<T> {
-    fn poll_next_mapped<U>(
+    pub(super) fn poll_next_mapped<U>(
         &mut self,
         context: &mut Context<'_>,
         item: impl FnOnce(T) -> U,
@@ -92,7 +92,7 @@ impl<T> BoundedQueue<T> {
         }
     }
 
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.closed = true;
         if let Some(waker) = self.waker.take() {
             waker.wake();

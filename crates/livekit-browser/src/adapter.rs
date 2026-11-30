@@ -91,6 +91,23 @@ extern "C" {
     #[wasm_bindgen(catch, js_name = sendChatMessage)]
     pub fn send_chat_message(room_id: u32, message: &str) -> Result<js_sys::Promise, JsValue>;
 
+    #[wasm_bindgen(catch, js_name = sendPlainText)]
+    pub fn send_plain_text(
+        room_id: u32,
+        text: &str,
+        options: &JsValue,
+    ) -> Result<js_sys::Promise, JsValue>;
+
+    #[wasm_bindgen(catch, js_name = registerPlainTextHandler)]
+    pub fn register_plain_text_handler(
+        room_id: u32,
+        topic: &str,
+        callback: &js_sys::Function,
+    ) -> Result<u32, JsValue>;
+
+    #[wasm_bindgen(js_name = dropPlainTextHandler)]
+    pub fn drop_plain_text_handler(registration_id: u32);
+
     #[wasm_bindgen(catch, js_name = openTextStream)]
     pub fn open_text_stream(
         room_id: u32,

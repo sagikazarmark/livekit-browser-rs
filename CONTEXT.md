@@ -52,6 +52,10 @@ _Avoid_: Data Packet, Data Track, File Transfer
 A separately published, named LiveKit data-frame source. Data Tracks are not Track Publications, Media Tracks, Data Packets, or Data Streams and have their own subscription lifetime.
 _Avoid_: Data Track Publication, Data Media Track
 
+**Plain Text**:
+One whole text sent as LiveKit's own text stream on a topic, with no wrapper protocol, so any LiveKit client can send or read it (for example chat on `lk.chat`). It is read whole before delivery and has no Data Stream backpressure or acknowledgement.
+_Avoid_: Data Stream, Chat Message
+
 **Chat Message**:
 A LiveKit participant message with native string content, a stable message ID, creation or edit timing, and sender Participant Identity when LiveKit supplies it. Chat Messages use a dedicated bounded delivery interface rather than Room Events.
 _Avoid_: Room Event, Data Packet

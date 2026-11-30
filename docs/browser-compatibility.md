@@ -19,7 +19,7 @@ families.
 | Camera and microphone capture and publication | Required | Required | Required |
 | Display capture | Required when the browser exposes `getDisplayMedia` | Required when the browser exposes `getDisplayMedia` | Required when the browser exposes `getDisplayMedia` |
 | Remote media, attachment, and playback recovery | Required | Required | Required |
-| Reliable/lossy byte delivery, Data Streams, Participant RPC, Chat Messages, and Transcription Segments | Required | Required | Required |
+| Reliable/lossy byte delivery, Data Streams, Plain Text, Participant RPC, Chat Messages, and Transcription Segments | Required | Required | Required |
 | Connection quality, sender/receiver statistics, and Audio Analysis | Required | Required | Required |
 | Local Clip Recording | Required when `MediaRecorder` and a requested MIME type are available | Required when `MediaRecorder` and a requested MIME type are available | Required when `MediaRecorder` and a requested MIME type are available |
 | Dioxus provider, hooks, actions, media nodes, and cleanup | Required | Required | Required |
@@ -97,14 +97,20 @@ permission.
 - Stop Local Clip Recording and await its completion before consuming the Blob. Dropping the final
   active recorder stops encoding, removes callbacks, and discards partial chunks.
 - Revoke each `RevocableObjectUrl` after download. Final guard drop revokes it as a fallback.
-- Drop Data Stream handlers, Participant RPC registrations, Chat Message and Transcription Segment
-  subscribers, and Dioxus providers when their owning feature or subtree is removed. Room Session
-  leave closes the remaining registrations and subscribers.
+- Drop Data Stream handlers, Plain Text streams, Participant RPC registrations, Chat Message and
+  Transcription Segment subscribers, and Dioxus providers when their owning feature or subtree is
+  removed. Room Session leave closes the remaining registrations and subscribers.
 
 The wrapper's Data Stream flow control uses private `~livekit-browser/flow/v1/*` topics between two
 participants running the same wrapper version. Standard LiveKit clients do not interoperate with
-these private stream topics. Native SDK open, write, and close calls fail after 30 seconds without
-browser transport progress, and the initial receiver handshake fails after 10 seconds. Once a
+these private stream topics. Plain Text (`LocalParticipant::send_text`,
+`RoomSession::register_plain_text_handler`) uses LiveKit's own text streams instead and interoperates
+with any LiveKit client; it rejects the private `~livekit-browser/` topics. `livekit-client` 2.25 reads
+`lk.transcription` streams through a separate internal tap, so an application Plain Text handler on
+that topic coexists with Transcription Segments.
+
+Native SDK open, write, and close calls on the private topics fail after 30 seconds without browser
+transport progress, and the initial receiver handshake fails after 10 seconds. Once a
 native write is accepted, waiting for the destination application to pull it has no deadline.
 
 ## Unsupported Workflows

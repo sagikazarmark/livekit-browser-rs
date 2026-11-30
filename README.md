@@ -152,6 +152,14 @@ destination pulls that exact chunk, giving real end-to-end backpressure.
 > Both endpoints must run the same version of this crate. The flow-control contract rides on private
 > versioned topics, so standard `livekit-client` Data Stream handlers are not wire-compatible.
 
+**Plain Text** is the interoperable alternative: `LocalParticipant::send_text` sends a whole text as
+LiveKit's own text stream on a topic, and `RoomSession::register_plain_text_handler` returns a bounded
+stream of whole texts received on a topic. Any LiveKit client reads and writes it: another
+`livekit-client` page, the native SDKs, LiveKit Agents, or LiveKit's chat components on `lk.chat`. It
+has no backpressure or delivery acknowledgement, texts are capped at `MAX_PLAIN_TEXT_BYTES`, the
+sender does not receive its own text, and the crate's private `~livekit-browser/` topics are
+rejected.
+
 **Participant RPC** routes one request to a named handler on one Remote Participant and returns a
 native string or byte payload without entering the Room Event queue. Requests and responses are
 capped at 15,360 encoded bytes; larger content belongs on a Data Stream. Unsupported methods,

@@ -40,6 +40,7 @@ const browserContractTests = [
   "data-streams.spec.ts",
   "rpc.spec.ts",
   "chat.spec.ts",
+  "plain-text.spec.ts",
   "transcription.spec.ts",
   "media-health.spec.ts",
   "audio-analysis.spec.ts",

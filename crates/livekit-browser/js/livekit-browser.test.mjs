@@ -30,6 +30,7 @@ const EXPECTED_EXPORTS = [
   "createMicrophoneAudioTrack", "createRemoteAudioAnalyser", "createRoom", "createScreenCapture",
   "detachLocalAudioTrack", "detachLocalVideoTrack", "detachRemoteAudioTrack",
   "detachRemoteVideoTrack", "dropAudioAnalyser", "dropDataStreamHandler", "dropIncomingDataStream",
+  "dropPlainTextHandler",
   "dropIncomingDataStreamDescriptor", "dropLocalAudioTrack", "dropLocalAudioTrackAttachment",
   "dropLocalClipRecording", "dropLocalVideoTrack", "dropLocalVideoTrackAttachment",
   "dropOutgoingDataStream", "dropOutgoingDataStreamDescriptor", "dropParticipantRpcInvocation",
@@ -44,11 +45,12 @@ const EXPECTED_EXPORTS = [
   "rawLocalMediaTrackProcessor", "rawLocalParticipant", "rawLocalPublication",
   "rawLocalRtcStatsReport", "rawRemoteMediaTrack", "rawRemoteParticipant", "rawRemotePublication",
   "rawRemoteRtcStatsReport", "rawRoom", "readAudioAnalyser", "readByteStream", "readTextStream",
-  "registerByteStreamHandler", "registerParticipantRpcMethod", "registerTextStreamHandler",
+  "registerByteStreamHandler", "registerParticipantRpcMethod", "registerPlainTextHandler",
+  "registerTextStreamHandler",
   "remoteAudioReceiverStatistics", "remoteVideoReceiverStatistics", "resolveRemoteMediaTrack",
   "restartLocalAudioTrack", "restartLocalAudioTrackWithOptions", "restartLocalVideoTrack",
   "restartLocalVideoTrackWithOptions", "resumeLocalClipRecording", "revokeLocalClipObjectUrl",
-  "selectLocalClipMimeType", "sendChatMessage", "sendDataPacket", "setLocalAudioTrackMuted",
+  "selectLocalClipMimeType", "sendChatMessage", "sendDataPacket", "sendPlainText", "setLocalAudioTrackMuted",
   "setLocalMediaTrackProcessor", "setLocalParticipantMetadata", "setLocalVideoTrackMuted",
   "setRemoteTrackSubscription", "setTrackSubscriptionPermissions", "startLocalClipRecording",
   "startRoomAudio", "stopLocalAudioTrack", "stopLocalClipRecording", "stopLocalMediaTrackProcessor",
@@ -108,6 +110,7 @@ const ROOM_INSTANCE_METHODS = [
 ];
 const LOCAL_PARTICIPANT_INSTANCE_METHODS = [
   "sendChatMessage",
+  "sendText",
   "streamText",
   "streamBytes",
   "performRpc",
@@ -329,6 +332,7 @@ test("room events discard the initial burst, batch updates, and cancel delivery 
     setAttributes: async () => {},
     publishData: async () => {},
     sendChatMessage: async () => {},
+    sendText: async () => ({ id: "TS_1", timestamp: 1 }),
     streamText: async () => {},
     streamBytes: async () => {},
     performRpc: async () => {},
@@ -700,6 +704,7 @@ test("raw room, participant, publication, media, and statistics handles preserve
     },
     publishData: async () => {},
     sendChatMessage: async () => {},
+    sendText: async () => ({ id: "TS_1", timestamp: 1 }),
     streamText: async () => {},
     streamBytes: async () => {},
     performRpc: async () => {},
@@ -1109,6 +1114,7 @@ test("concurrent leave shares completion while local media is reusable", async (
         setAttributes: async () => {},
         publishData: async () => {},
         sendChatMessage: async () => {},
+        sendText: async () => ({ id: "TS_1", timestamp: 1 }),
         streamText() {},
         streamBytes() {},
         performRpc: async () => {},
@@ -1251,6 +1257,7 @@ function installReleaseTestSdk(overrides = {}) {
         setAttributes: async () => {},
         publishData: async () => {},
         sendChatMessage: async () => {},
+        sendText: (...args) => overrides.sendText?.call(this, ...args),
         streamText: (...args) => overrides.streamText?.call(this, ...args),
         streamBytes: (...args) => overrides.streamBytes?.call(this, ...args),
         performRpc: (...args) => overrides.performRpc?.call(this, ...args),
@@ -1273,7 +1280,7 @@ function installReleaseTestSdk(overrides = {}) {
     disconnect(...args) { return overrides.disconnect?.call(this, ...args) ?? Promise.resolve(); }
     startAudio = async () => {};
     getSid(...args) { return overrides.getSid?.call(this, ...args) ?? Promise.resolve("RM_release"); }
-    registerTextStreamHandler() {}
+    registerTextStreamHandler(...args) { return overrides.registerTextStreamHandler?.call(this, ...args); }
     unregisterTextStreamHandler(...args) { return overrides.unregisterTextStreamHandler?.call(this, ...args); }
     registerByteStreamHandler() {}
     unregisterByteStreamHandler(...args) { return overrides.unregisterByteStreamHandler?.call(this, ...args); }
@@ -1555,4 +1562,147 @@ test("late old publication cannot replace a newer pending association or bypass 
   await leaving;
   adapter.dropRoom(newRoomId);
   adapter.dropRoom(thirdRoomId);
+});
+
+function plainTextReader(info, chunks, failure = null) {
+  return {
+    info,
+    [Symbol.asyncIterator]() {
+      let index = 0;
+      return {
+        next: async () => {
+          if (index < chunks.length) return { done: false, value: chunks[index++] };
+          if (failure) throw failure;
+          return { done: true, value: undefined };
+        },
+        return: async () => {
+          globalThis.__plainTextReaderReturned = (globalThis.__plainTextReaderReturned ?? 0) + 1;
+          return { done: true, value: undefined };
+        },
+      };
+    },
+  };
+}
+
+test("plain text sends through sendText with topic, attributes and destinations", async () => {
+  const sent = [];
+  installReleaseTestSdk({
+    sendText(text, options) {
+      sent.push([text, options]);
+      return Promise.resolve({ id: "TS_sent", timestamp: 1_700_000_000_123 });
+    },
+  });
+  const roomId = adapter.createRoom({});
+
+  const result = await adapter.sendPlainText(roomId, "hello λ", {
+    topic: "lk.chat",
+    attributes: { kind: "chat" },
+    destinationIdentities: [],
+  });
+  await adapter.sendPlainText(roomId, "to one", {
+    topic: "lk.chat",
+    attributes: {},
+    destinationIdentities: ["remote"],
+  });
+
+  assert.deepEqual(result, { id: "TS_sent", timestamp_millis: 1_700_000_000_123 });
+  assert.deepEqual(sent, [
+    ["hello λ", { topic: "lk.chat", attributes: { kind: "chat" }, destinationIdentities: undefined }],
+    ["to one", { topic: "lk.chat", attributes: {}, destinationIdentities: ["remote"] }],
+  ]);
+  for (const topic of ["", "~livekit-browser/flow/v1/text"]) {
+    assert.throws(
+      () => adapter.sendPlainText(roomId, "x", { topic, attributes: {}, destinationIdentities: [] }),
+      { name: "InvalidTopicError" },
+    );
+  }
+  assert.throws(
+    () => adapter.sendPlainText(roomId, "x".repeat((1 << 20) + 1), {
+      topic: "lk.chat",
+      attributes: {},
+      destinationIdentities: [],
+    }),
+    RangeError,
+  );
+  await adapter.leaveRoom(roomId, () => {});
+});
+
+test("plain text send requires the canPublishData grant", async () => {
+  let called = false;
+  const { rooms } = installReleaseTestSdk({ sendText: async () => { called = true; } });
+  const roomId = adapter.createRoom({});
+  rooms[0].localParticipant.permissions = { canPublish: false, canPublishData: false };
+  assert.throws(
+    () => adapter.sendPlainText(roomId, "x", { topic: "lk.chat", attributes: {}, destinationIdentities: [] }),
+    { name: "PermissionDeniedError" },
+  );
+  assert.equal(called, false);
+  await adapter.leaveRoom(roomId, () => {});
+});
+
+test("plain text handlers read whole texts and report failures", async () => {
+  const handlers = new Map();
+  installReleaseTestSdk({
+    registerTextStreamHandler(topic, handler) {
+      if (handlers.has(topic)) {
+        const error = new Error(`A text stream handler for topic "${topic}" has already been set.`);
+        error.name = "DataStreamError";
+        error.reasonName = "HandlerAlreadyRegistered";
+        throw error;
+      }
+      handlers.set(topic, handler);
+    },
+    unregisterTextStreamHandler(topic) {
+      handlers.delete(topic);
+    },
+  });
+  const roomId = adapter.createRoom({});
+  const received = [];
+  const registration = adapter.registerPlainTextHandler(roomId, "lk.chat", (text) => received.push(text));
+
+  assert.throws(() => adapter.registerPlainTextHandler(roomId, "lk.chat", () => {}), {
+    reasonName: "HandlerAlreadyRegistered",
+  });
+  assert.throws(() => adapter.registerPlainTextHandler(roomId, "~livekit-browser/x", () => {}), {
+    name: "InvalidTopicError",
+  });
+
+  const handler = handlers.get("lk.chat");
+  const info = (id, extra = {}) => ({ id, topic: "lk.chat", timestamp: 42, attributes: { a: "1" }, ...extra });
+  handler(plainTextReader(info("TS_whole"), ["hel", "lo ", "λ"]), { identity: "remote" });
+  handler(plainTextReader(info("TS_declared", { size: (1 << 20) + 1 }), ["x"]), { identity: "remote" });
+  handler(plainTextReader(info("TS_long"), ["x".repeat(1 << 19), "x".repeat(1 << 19), "x"]), { identity: "remote" });
+  const ended = new Error("Room disconnected in the middle of receiving data");
+  ended.reasonName = "AbnormalEnd";
+  handler(plainTextReader(info("TS_cut"), ["par"], ended), { identity: "remote" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const byId = Object.fromEntries(received.map((text) => [text.id, text]));
+  assert.deepEqual(byId.TS_whole, {
+    id: "TS_whole",
+    topic: "lk.chat",
+    sender_identity: "remote",
+    attributes: { a: "1" },
+    timestamp_millis: 42,
+    text: "hello λ",
+    failure: null,
+  });
+  assert.equal(byId.TS_declared.failure, "TooLarge");
+  assert.equal(byId.TS_declared.text, null);
+  assert.equal(byId.TS_long.failure, "TooLarge");
+  assert.equal(byId.TS_cut.failure, "AbnormalEnd");
+  assert.equal(received.length, 4);
+
+  // Unregistering frees the SDK topic and stops later deliveries.
+  adapter.dropPlainTextHandler(registration);
+  assert.equal(handlers.has("lk.chat"), false);
+  handler(plainTextReader(info("TS_late"), ["late"]), { identity: "remote" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(received.length, 4);
+
+  // The topic can be registered again, and room release unregisters it.
+  adapter.registerPlainTextHandler(roomId, "lk.chat", () => {});
+  assert.equal(handlers.has("lk.chat"), true);
+  await adapter.leaveRoom(roomId, () => {});
+  assert.equal(handlers.has("lk.chat"), false);
 });

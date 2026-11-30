@@ -64,6 +64,8 @@ pub enum Error {
     DataPacketSendFailed(AdapterError),
     /// LiveKit rejected a Local Participant chat-message send operation.
     ChatMessageSendFailed(AdapterError),
+    /// LiveKit rejected sending a plain text stream.
+    PlainTextSendFailed(AdapterError),
     /// LiveKit could not open an outgoing text or byte stream.
     DataStreamOpenFailed(AdapterError),
     /// LiveKit could not write an outgoing text or byte stream chunk.
@@ -126,6 +128,7 @@ impl Error {
             | Self::ParticipantUpdateFailed(error)
             | Self::DataPacketSendFailed(error)
             | Self::ChatMessageSendFailed(error)
+            | Self::PlainTextSendFailed(error)
             | Self::DataStreamOpenFailed(error)
             | Self::DataStreamWriteFailed(error)
             | Self::DataStreamCompletionFailed(error)
@@ -221,6 +224,9 @@ impl fmt::Display for Error {
             }
             Self::ChatMessageSendFailed(error) => {
                 write!(formatter, "could not send LiveKit chat message: {error}")
+            }
+            Self::PlainTextSendFailed(error) => {
+                write!(formatter, "could not send LiveKit plain text: {error}")
             }
             Self::DataStreamOpenFailed(error) => {
                 write!(formatter, "could not open LiveKit data stream: {error}")
@@ -570,6 +576,15 @@ pub(crate) fn classify_chat_message_send_error(error: AdapterError) -> Error {
         Error::PermissionDenied(error)
     } else {
         Error::ChatMessageSendFailed(error)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn classify_plain_text_send_error(error: AdapterError) -> Error {
+    if is_permission_error(&error) {
+        Error::PermissionDenied(error)
+    } else {
+        Error::PlainTextSendFailed(error)
     }
 }
 

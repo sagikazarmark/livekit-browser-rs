@@ -6,7 +6,9 @@ use crate::error::{
     classify_display_capture_error, classify_participant_update_error,
     classify_publisher_mutation_error, classify_subscription_permission_error,
 };
-use crate::room::{AdapterRoomSnapshot, AdapterTranscriptionSegment, RpcHandlerCapacity};
+use crate::room::{
+    AdapterPlainText, AdapterRoomSnapshot, AdapterTranscriptionSegment, RpcHandlerCapacity,
+};
 use crate::*;
 
 use futures_executor::block_on;
@@ -2360,4 +2362,196 @@ fn audio_publish_options_serialize_the_typed_opus_policy() {
             "red": false,
         })
     );
+}
+
+fn adapter_plain_text(
+    id: &str,
+    topic: &str,
+    text: Option<&str>,
+    failure: Option<&str>,
+) -> AdapterPlainText {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "topic": topic,
+        "sender_identity": "sender",
+        "attributes": { "kind": "chat" },
+        "timestamp_millis": 1_700_000_000_123_u64,
+        "text": text,
+        "failure": failure,
+    }))
+    .expect("adapter plain text")
+}
+
+#[test]
+fn plain_text_options_carry_topic_attributes_and_destinations() {
+    let options = PlainTextOptions::new("lk.chat")
+        .with_attributes(BTreeMap::from([("kind".into(), "chat".into())]))
+        .with_destination_identities(["student-1"]);
+    assert_eq!(options.topic(), "lk.chat");
+    assert_eq!(options.attributes()["kind"], "chat");
+    assert_eq!(options.destination_identities(), ["student-1"]);
+    assert_eq!(
+        serde_json::to_value(&options).unwrap(),
+        serde_json::json!({
+            "topic": "lk.chat",
+            "attributes": { "kind": "chat" },
+            "destinationIdentities": ["student-1"],
+        })
+    );
+}
+
+#[test]
+fn plain_text_rejects_empty_reserved_and_oversized_input_before_the_adapter() {
+    let session = RoomSession::test_session(test_snapshot(1));
+    let participant = session.local_participant();
+    for topic in ["", "~livekit-browser/flow/v1/text"] {
+        assert!(matches!(
+            block_on(participant.send_text("x", PlainTextOptions::new(topic))),
+            Err(Error::InvalidState {
+                operation: "send plain text",
+                ..
+            })
+        ));
+        assert!(matches!(
+            session.register_plain_text_handler(topic, 4),
+            Err(Error::InvalidState {
+                operation: "register plain text handler",
+                ..
+            })
+        ));
+    }
+    assert!(matches!(
+        block_on(participant.send_text(
+            "x".repeat(MAX_PLAIN_TEXT_BYTES + 1),
+            PlainTextOptions::new("lk.chat")
+        )),
+        Err(Error::InvalidState {
+            operation: "send plain text",
+            reason: "text is longer than MAX_PLAIN_TEXT_BYTES",
+        })
+    ));
+    // Valid input reaches the browser-only part.
+    assert!(matches!(
+        block_on(participant.send_text(
+            "x".repeat(MAX_PLAIN_TEXT_BYTES),
+            PlainTextOptions::new("lk.chat")
+        )),
+        Err(Error::UnsupportedTarget)
+    ));
+    assert!(matches!(
+        session.register_plain_text_handler("lk.chat", 4),
+        Err(Error::UnsupportedTarget)
+    ));
+
+    let _leave = session.leave();
+    assert!(matches!(
+        block_on(participant.send_text("x", PlainTextOptions::new("lk.chat"))),
+        Err(Error::InvalidState {
+            reason: "Room Session is terminal",
+            ..
+        })
+    ));
+    assert!(matches!(
+        session.register_plain_text_handler("lk.chat", 4),
+        Err(Error::InvalidState {
+            reason: "Room Session is terminal",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn plain_text_stream_delivers_messages_and_typed_failures_with_exact_lag() {
+    let session = RoomSession::test_session(test_snapshot(1));
+    let mut texts = session.test_plain_text_stream("lk.chat", 2);
+    let mut other = session.test_plain_text_stream("other", 4);
+    assert_eq!(texts.topic(), "lk.chat");
+    assert!(texts.is_active());
+
+    session.install_test_plain_text(adapter_plain_text("TS_1", "lk.chat", Some("one"), None));
+    session.install_test_plain_text(adapter_plain_text("TS_2", "lk.chat", Some("two"), None));
+    session.install_test_plain_text(adapter_plain_text(
+        "TS_3",
+        "lk.chat",
+        None,
+        Some("TooLarge"),
+    ));
+    session.install_test_plain_text(adapter_plain_text("TS_4", "lk.chat", Some("four"), None));
+
+    assert_eq!(
+        block_on(texts.next()),
+        Some(PlainTextStreamItem::Lagged { dropped: 2 })
+    );
+    let Some(PlainTextStreamItem::Failed(failure)) = block_on(texts.next()) else {
+        panic!("expected a failed plain text");
+    };
+    assert_eq!(failure.id(), "TS_3");
+    assert_eq!(failure.reason(), PlainTextFailureReason::TooLarge);
+    assert_eq!(failure.sender_identity(), Some("sender"));
+    let Some(PlainTextStreamItem::Message(message)) = block_on(texts.next()) else {
+        panic!("expected a plain text message");
+    };
+    assert_eq!(message.id(), "TS_4");
+    assert_eq!(message.text(), "four");
+    assert_eq!(message.topic(), "lk.chat");
+    assert_eq!(message.attributes()["kind"], "chat");
+    assert_eq!(
+        message.timestamp(),
+        std::time::UNIX_EPOCH + Duration::from_millis(1_700_000_000_123)
+    );
+    assert!(
+        texts.next().now_or_never().is_none(),
+        "nothing else buffered"
+    );
+    assert!(
+        other.next().now_or_never().is_none(),
+        "other topics see nothing"
+    );
+
+    // Unknown failure names stay typed; a text without one is a read failure, never a message.
+    session.install_test_plain_text(adapter_plain_text(
+        "TS_5",
+        "other",
+        None,
+        Some("AbnormalEnd"),
+    ));
+    session.install_test_plain_text(adapter_plain_text("TS_6", "other", None, Some("Mystery")));
+    session.install_test_plain_text(adapter_plain_text("TS_7", "other", None, None));
+    let reasons: Vec<_> = (0..3)
+        .map(|_| match block_on(other.next()) {
+            Some(PlainTextStreamItem::Failed(failure)) => failure.reason(),
+            item => panic!("expected a failure, got {item:?}"),
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            PlainTextFailureReason::AbnormalEnd,
+            PlainTextFailureReason::ReadFailed,
+            PlainTextFailureReason::ReadFailed,
+        ]
+    );
+}
+
+#[test]
+fn plain_text_stream_ends_on_unregister_and_when_leave_starts() {
+    let session = RoomSession::test_session(test_snapshot(1));
+    let mut first = session.test_plain_text_stream("lk.chat", 4);
+    session.install_test_plain_text(adapter_plain_text("TS_1", "lk.chat", Some("kept"), None));
+    first.unregister();
+    first.unregister();
+    assert!(!first.is_active());
+    assert!(
+        matches!(
+            block_on(first.next()),
+            Some(PlainTextStreamItem::Message(_))
+        ),
+        "buffered text survives"
+    );
+    assert_eq!(block_on(first.next()), None);
+
+    let mut second = session.test_plain_text_stream("lk.chat", 4);
+    let _leave = session.leave();
+    assert!(!second.is_active());
+    assert_eq!(block_on(second.next()), None);
 }

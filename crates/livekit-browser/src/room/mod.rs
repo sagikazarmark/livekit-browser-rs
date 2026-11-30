@@ -4,7 +4,8 @@ use crate::error::raw_js_handle;
 use crate::error::{
     classify_chat_message_send_error, classify_data_packet_send_error,
     classify_data_stream_open_error, classify_participant_update_error,
-    classify_subscription_permission_error, is_permission_error, participant_update_operation,
+    classify_plain_text_send_error, classify_subscription_permission_error, is_permission_error,
+    participant_update_operation,
 };
 #[cfg(target_arch = "wasm32")]
 use crate::media::{BrowserCaptureFuture, BrowserCaptureState, complete_browser_capture};
@@ -13,6 +14,7 @@ use crate::*;
 mod data_stream;
 mod events;
 mod messaging;
+mod plain_text;
 mod remote;
 mod rpc;
 mod snapshot;
@@ -49,6 +51,17 @@ use messaging::{
     ChatMessageQueue, ChatMessageSubscription, DataPacketQueue, DataPacketSubscription,
     TranscriptionSegmentQueue, TranscriptionSegmentSubscription, close_bounded_queues,
 };
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use plain_text::PlainTextDelivery;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) use plain_text::{AdapterPlainText, AdapterSentPlainText};
+pub use plain_text::{
+    MAX_PLAIN_TEXT_BYTES, PlainTextFailure, PlainTextFailureReason, PlainTextMessage,
+    PlainTextOptions, PlainTextStream, PlainTextStreamItem, RESERVED_TOPIC_PREFIX, SentPlainText,
+};
+#[cfg(any(test, target_arch = "wasm32"))]
+use plain_text::{PlainTextQueue, PlainTextRegistrationInner};
+use plain_text::{PlainTextSubscription, validate_plain_text_topic};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use remote::AdapterRemoteMediaTrack;
 pub(crate) use remote::RemoteMediaTrackInner;
@@ -198,6 +211,7 @@ pub(crate) async fn join_room_session(
         data_packet_subscribers: RefCell::new(Vec::new()),
         chat_message_subscribers: RefCell::new(Vec::new()),
         transcription_segment_subscribers: RefCell::new(Vec::new()),
+        plain_text_subscribers: RefCell::new(Vec::new()),
         rpc_handler_tasks: RefCell::new(Vec::new()),
         lifecycle: Cell::new(SessionLifecycle::Active),
         cleanup_started: Cell::new(false),
@@ -343,6 +357,69 @@ impl LocalParticipant {
                     .map(ChatMessage::from)
                     .map_err(|error| AdapterError::contract(error.to_string()))
                     .map_err(classify_chat_message_send_error)
+            })
+        }
+    }
+
+    /// Sends a whole text as a plain LiveKit text stream on a topic.
+    ///
+    /// Unlike [`open_text_stream`](Self::open_text_stream), this uses no wrapper protocol: any
+    /// LiveKit client with a handler for the topic receives it, for example on `lk.chat`, the
+    /// topic LiveKit's chat components and agents use. The browser operation starts before the
+    /// returned future is polled. Success means LiveKit accepted the text for sending; it is not
+    /// a delivery acknowledgement, and the text is not delivered back to the Local Participant.
+    ///
+    /// Fails with [`Error::InvalidState`] for an empty or reserved topic (see
+    /// [`RESERVED_TOPIC_PREFIX`]) or a text over [`MAX_PLAIN_TEXT_BYTES`], and with
+    /// [`Error::PermissionDenied`] without the `canPublishData` grant.
+    pub fn send_text(
+        &self,
+        text: impl Into<String>,
+        options: PlainTextOptions,
+    ) -> Pin<Box<dyn Future<Output = Result<SentPlainText, Error>> + 'static>> {
+        let text = text.into();
+        if self.inner.lifecycle.get() != SessionLifecycle::Active {
+            return Box::pin(async {
+                Err(Error::InvalidState {
+                    operation: "send plain text",
+                    reason: "Room Session is terminal",
+                })
+            });
+        }
+        if let Err(error) = validate_plain_text_topic("send plain text", options.topic()) {
+            return Box::pin(async { Err(error) });
+        }
+        if text.len() > MAX_PLAIN_TEXT_BYTES {
+            return Box::pin(async {
+                Err(Error::InvalidState {
+                    operation: "send plain text",
+                    reason: "text is longer than MAX_PLAIN_TEXT_BYTES",
+                })
+            });
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        return Box::pin(async { Err(Error::UnsupportedTarget) });
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            let operation = options
+                .serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+                .map_err(|error| AdapterError::contract(error.to_string()))
+                .and_then(|options| {
+                    adapter::send_plain_text(self.inner.room_id, &text, &options)
+                        .map_err(AdapterError::from_cause)
+                })
+                .map_err(classify_plain_text_send_error);
+            Box::pin(async move {
+                let value = wasm_bindgen_futures::JsFuture::from(operation?)
+                    .await
+                    .map_err(AdapterError::from_cause)
+                    .map_err(classify_plain_text_send_error)?;
+                serde_wasm_bindgen::from_value::<AdapterSentPlainText>(value)
+                    .map(AdapterSentPlainText::into_sent)
+                    .map_err(|error| AdapterError::contract(error.to_string()))
+                    .map_err(classify_plain_text_send_error)
             })
         }
     }
@@ -819,6 +896,95 @@ impl RoomSession {
         }
     }
 
+    /// Registers the single handler for plain LiveKit text streams on `topic`, and returns it as
+    /// a bounded stream of whole texts.
+    ///
+    /// Plain text is what [`LocalParticipant::send_text`] sends, and what any other LiveKit
+    /// client sends with `sendText` or a text stream writer on the topic. It is independent of
+    /// [`register_text_stream_handler`](Self::register_text_stream_handler), whose Data Streams
+    /// travel on this crate's private topics: the same application topic can have one of each.
+    ///
+    /// A capacity of zero is treated as one. Fails with [`Error::InvalidState`] for an empty or
+    /// reserved topic, and with [`Error::DataStreamHandlerFailed`] (reason
+    /// [`DataStreamErrorReason::HandlerAlreadyRegistered`]) when the topic already has a plain
+    /// handler in this Room Session.
+    pub fn register_plain_text_handler(
+        &self,
+        topic: impl Into<String>,
+        capacity: usize,
+    ) -> Result<PlainTextStream, Error> {
+        let topic = topic.into();
+        if self.inner.lifecycle.get() != SessionLifecycle::Active {
+            return Err(Error::InvalidState {
+                operation: "register plain text handler",
+                reason: "Room Session is terminal",
+            });
+        }
+        validate_plain_text_topic("register plain text handler", &topic)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = capacity;
+
+        #[cfg(not(target_arch = "wasm32"))]
+        return Err(Error::UnsupportedTarget);
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            use wasm_bindgen::JsCast;
+
+            let queue = Rc::new(RefCell::new(PlainTextQueue {
+                capacity: capacity.max(1),
+                items: VecDeque::new(),
+                dropped: 0,
+                closed: false,
+                waker: None,
+            }));
+            let session = Rc::downgrade(&self.inner);
+            let callback_session = session.clone();
+            let callback_queue = Rc::downgrade(&queue);
+            let active = Rc::new(Cell::new(true));
+            let callback_active = Rc::clone(&active);
+            let callback =
+                wasm_bindgen::closure::Closure::new(move |value: wasm_bindgen::JsValue| {
+                    if !callback_active.get()
+                        || callback_session.upgrade().is_none_or(|session| {
+                            session.lifecycle.get() != SessionLifecycle::Active
+                        })
+                    {
+                        return;
+                    }
+                    let Ok(text) = serde_wasm_bindgen::from_value::<AdapterPlainText>(value) else {
+                        return;
+                    };
+                    if let Some(queue) = callback_queue.upgrade() {
+                        queue.borrow_mut().push(text.into_delivery());
+                    }
+                });
+            let registration_id = adapter::register_plain_text_handler(
+                self.inner.room_id,
+                &topic,
+                callback.as_ref().unchecked_ref(),
+            )
+            .map_err(AdapterError::from_cause)
+            .map_err(Error::DataStreamHandlerFailed)?;
+            self.inner
+                .plain_text_subscribers
+                .borrow_mut()
+                .push(PlainTextSubscription {
+                    queue: Rc::downgrade(&queue),
+                });
+            Ok(PlainTextStream {
+                topic,
+                queue,
+                registration: Rc::new(PlainTextRegistrationInner {
+                    active,
+                    session,
+                    registration_id,
+                    _callback: callback,
+                }),
+            })
+        }
+    }
+
     /// Registers the single handler for an incoming text-stream topic.
     pub fn register_text_stream_handler(
         &self,
@@ -1252,6 +1418,7 @@ impl RoomSession {
                 data_packet_subscribers: RefCell::new(Vec::new()),
                 chat_message_subscribers: RefCell::new(Vec::new()),
                 transcription_segment_subscribers: RefCell::new(Vec::new()),
+                plain_text_subscribers: RefCell::new(Vec::new()),
                 #[cfg(target_arch = "wasm32")]
                 rpc_handler_tasks: RefCell::new(Vec::new()),
                 lifecycle: Cell::new(SessionLifecycle::Active),
@@ -1298,6 +1465,53 @@ impl RoomSession {
     pub(crate) fn install_test_transcription_segment(&self, segment: TranscriptionSegment) {
         self.inner.install_transcription_segment(segment);
     }
+
+    /// A plain text stream as `register_plain_text_handler` builds it, without the adapter.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn test_plain_text_stream(&self, topic: &str, capacity: usize) -> PlainTextStream {
+        let queue = Rc::new(RefCell::new(PlainTextQueue {
+            capacity: capacity.max(1),
+            items: VecDeque::new(),
+            dropped: 0,
+            closed: self.inner.lifecycle.get() != SessionLifecycle::Active,
+            waker: None,
+        }));
+        self.inner
+            .plain_text_subscribers
+            .borrow_mut()
+            .push(PlainTextSubscription {
+                topic: topic.to_owned(),
+                queue: Rc::downgrade(&queue),
+            });
+        PlainTextStream {
+            topic: topic.to_owned(),
+            queue,
+            registration: Rc::new(PlainTextRegistrationInner {
+                active: Rc::new(Cell::new(true)),
+                session: Rc::downgrade(&self.inner),
+            }),
+        }
+    }
+
+    /// Delivers an adapter plain text to the test streams registered for its topic.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn install_test_plain_text(&self, text: AdapterPlainText) {
+        if self.inner.lifecycle.get() != SessionLifecycle::Active {
+            return;
+        }
+        let delivery: PlainTextDelivery = text.into_delivery();
+        let topic = match &delivery {
+            PlainTextDelivery::Message(message) => message.topic.clone(),
+            PlainTextDelivery::Failed(failure) => failure.topic.clone(),
+        };
+        for subscriber in self.inner.plain_text_subscribers.borrow().iter() {
+            if subscriber.topic == topic
+                && let Some(queue) = subscriber.queue.upgrade()
+            {
+                queue.borrow_mut().push(delivery.clone());
+            }
+        }
+    }
 }
 
 pub(crate) struct SessionInner {
@@ -1306,6 +1520,7 @@ pub(crate) struct SessionInner {
     data_packet_subscribers: RefCell<Vec<DataPacketSubscription>>,
     chat_message_subscribers: RefCell<Vec<ChatMessageSubscription>>,
     transcription_segment_subscribers: RefCell<Vec<TranscriptionSegmentSubscription>>,
+    plain_text_subscribers: RefCell<Vec<PlainTextSubscription>>,
     #[cfg(target_arch = "wasm32")]
     rpc_handler_tasks: RefCell<Vec<Weak<RpcHandlerTask>>>,
     pub(crate) lifecycle: Cell<SessionLifecycle>,
@@ -1444,6 +1659,7 @@ impl SessionInner {
         self.close_data_packet_subscribers();
         self.close_chat_message_subscribers();
         self.close_transcription_segment_subscribers();
+        self.close_plain_text_subscribers();
         self.start_cleanup();
     }
 
@@ -1480,6 +1696,7 @@ impl SessionInner {
         self.close_data_packet_subscribers();
         self.close_chat_message_subscribers();
         self.close_transcription_segment_subscribers();
+        self.close_plain_text_subscribers();
     }
 
     fn close_data_packet_subscribers(&self) {
@@ -1503,6 +1720,15 @@ impl SessionInner {
     fn close_transcription_segment_subscribers(&self) {
         close_bounded_queues(
             self.transcription_segment_subscribers
+                .borrow_mut()
+                .drain(..)
+                .map(|subscriber| subscriber.queue),
+        );
+    }
+
+    fn close_plain_text_subscribers(&self) {
+        close_bounded_queues(
+            self.plain_text_subscribers
                 .borrow_mut()
                 .drain(..)
                 .map(|subscriber| subscriber.queue),

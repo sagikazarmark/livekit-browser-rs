@@ -20,14 +20,14 @@ use livekit_browser::{
     ConnectionCredentials, ConnectionQuality, DataPacketDelivery, DataPacketStreamItem,
     Error as LiveKitError, FacingMode, InitializeOptions, LiveKitLogLevel, LocalAudioTrack,
     LocalAudioTrackPublication, LocalVideoTrack, LocalVideoTrackPublication, MediaDeviceInfo,
-    MediaDeviceKind, MicrophoneCaptureOptions, PublicationSubscriptionPermissions,
-    RemoteAudioTrack, RemoteAudioTrackAttachment, RemoteMediaTrack, RemoteParticipant,
-    RemoteTrackPublication, RemoteVideoTrack, RemoteVideoTrackAttachment, RoomConnectionState,
-    RoomEventKind, RoomOptions, RoomSession, RpcApplicationError, RpcFailureKind, RpcInvocation,
-    RpcMethodRegistration, RpcOptions, RpcPayload, ScreenCapture, ScreenCaptureOptions,
-    TextStreamHandlerRegistration, TextStreamOptions, TrackKind, TrackSource,
-    TranscriptionSegmentStreamItem, VideoCodec, VideoEncoding, VideoPublishOptions,
-    VideoTrackAttachment,
+    MediaDeviceKind, MicrophoneCaptureOptions, PlainTextOptions, PlainTextStreamItem,
+    PublicationSubscriptionPermissions, RemoteAudioTrack, RemoteAudioTrackAttachment,
+    RemoteMediaTrack, RemoteParticipant, RemoteTrackPublication, RemoteVideoTrack,
+    RemoteVideoTrackAttachment, RoomConnectionState, RoomEventKind, RoomOptions, RoomSession,
+    RpcApplicationError, RpcFailureKind, RpcInvocation, RpcMethodRegistration, RpcOptions,
+    RpcPayload, ScreenCapture, ScreenCaptureOptions, TextStreamHandlerRegistration,
+    TextStreamOptions, TrackKind, TrackSource, TranscriptionSegmentStreamItem, VideoCodec,
+    VideoEncoding, VideoPublishOptions, VideoTrackAttachment,
 };
 use livekit_browser_dioxus::{
     LocalAudio, LocalVideo, RemoteAudio, RemoteTrackPublicationSubscription, RemoteVideo,
@@ -52,6 +52,15 @@ struct CredentialsResponse {
 struct RpcDelayCancellation {
     cancelled: Signal<bool>,
     completed: bool,
+}
+
+#[derive(Clone)]
+struct ObservedPlainText {
+    id: String,
+    text: String,
+    sender_identity: String,
+    attributes: String,
+    failure: String,
 }
 
 #[derive(Clone)]
@@ -793,6 +802,13 @@ fn App() -> Element {
     let mut chat_message_send_error = use_signal(String::new);
     let mut chat_message_input = use_signal(String::new);
     let mut chat_message_sending = use_signal(|| false);
+    let mut plain_text_observing = use_signal(|| false);
+    let mut plain_text_stream_closed = use_signal(|| false);
+    let mut observed_plain_texts = use_signal(Vec::<ObservedPlainText>::new);
+    let mut plain_text_dropped = use_signal(|| 0_u64);
+    let mut plain_text_registration_error = use_signal(String::new);
+    let mut sent_plain_text_count = use_signal(|| 0_u64);
+    let mut plain_text_send_error = use_signal(String::new);
     let mut transcription_observing = use_signal(|| false);
     let mut transcription_stream_closed = use_signal(|| false);
     let mut observed_transcription_segments = use_signal(Vec::<ObservedTranscriptionSegment>::new);
@@ -1164,6 +1180,20 @@ fn App() -> Element {
         .read()
         .as_ref()
         .is_some_and(RemoteMediaTrack::is_terminal);
+    let visible_plain_texts = observed_plain_texts.read().clone();
+    let plain_text_join = |field: fn(&ObservedPlainText) -> &str| {
+        visible_plain_texts
+            .iter()
+            .map(field)
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    let plain_text_count = visible_plain_texts.len();
+    let plain_text_contents = plain_text_join(|text| &text.text);
+    let plain_text_senders = plain_text_join(|text| &text.sender_identity);
+    let plain_text_ids = plain_text_join(|text| &text.id);
+    let plain_text_attributes = plain_text_join(|text| &text.attributes);
+    let plain_text_failures = plain_text_join(|text| &text.failure);
     let visible_chat_messages = observed_chat_messages.read().clone();
     let chat_message_count = visible_chat_messages.len();
     let chat_message_contents = visible_chat_messages
@@ -1674,6 +1704,23 @@ fn App() -> Element {
                 "data-send-error": chat_message_send_error,
             }
             div {
+                id: "plain-text-messages",
+                hidden: true,
+                "data-topic": "lk.chat",
+                "data-observing": plain_text_observing,
+                "data-closed": plain_text_stream_closed,
+                "data-count": plain_text_count,
+                "data-contents": plain_text_contents,
+                "data-senders": plain_text_senders,
+                "data-ids": plain_text_ids,
+                "data-attributes": plain_text_attributes,
+                "data-failures": plain_text_failures,
+                "data-dropped": plain_text_dropped,
+                "data-registration-error": plain_text_registration_error,
+                "data-sent-count": sent_plain_text_count,
+                "data-send-error": plain_text_send_error,
+            }
+            div {
                 id: "transcription-segments",
                 hidden: true,
                 "data-observing": transcription_observing,
@@ -1884,6 +1931,38 @@ fn App() -> Element {
                     }
                 },
                 "Send chat messages"
+            }
+            button {
+                id: "send-plain-text",
+                hidden: true,
+                r#type: "button",
+                onclick: move |_| {
+                    let participant = session
+                        .read()
+                        .as_ref()
+                        .map(RoomSession::local_participant);
+                    async move {
+                        let Some(participant) = participant else { return };
+                        sent_plain_text_count.set(0);
+                        plain_text_send_error.set(String::new());
+                        for (index, text) in ["first plain λ", "second plain", "third plain"]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            let options = PlainTextOptions::new("lk.chat").with_attributes(
+                                BTreeMap::from([("n".to_owned(), index.to_string())]),
+                            );
+                            match participant.send_text(text, options).await {
+                                Ok(_) => sent_plain_text_count += 1,
+                                Err(send_error) => {
+                                    plain_text_send_error.set(send_error.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                },
+                "Send plain text on lk.chat"
             }
             button {
                 id: "send-large-byte-stream",
@@ -3356,6 +3435,53 @@ fn App() -> Element {
                                                 chat_message_observing.set(false);
                                                 chat_message_stream_closed.set(true);
                                             });
+                                            observed_plain_texts.write().clear();
+                                            plain_text_dropped.set(0);
+                                            sent_plain_text_count.set(0);
+                                            plain_text_send_error.set(String::new());
+                                            plain_text_stream_closed.set(false);
+                                            match joined.register_plain_text_handler("lk.chat", 8) {
+                                                Ok(mut plain_texts) => {
+                                                    plain_text_registration_error.set(String::new());
+                                                    plain_text_observing.set(true);
+                                                    wasm_bindgen_futures::spawn_local(async move {
+                                                        while let Some(item) = plain_texts.next().await {
+                                                            let observed = match item {
+                                                                PlainTextStreamItem::Message(message) => ObservedPlainText {
+                                                                    id: message.id().into(),
+                                                                    text: message.text().into(),
+                                                                    sender_identity: message.sender_identity().unwrap_or_default().into(),
+                                                                    attributes: message
+                                                                        .attributes()
+                                                                        .iter()
+                                                                        .map(|(key, value)| format!("{key}={value}"))
+                                                                        .collect::<Vec<_>>()
+                                                                        .join(","),
+                                                                    failure: String::new(),
+                                                                },
+                                                                PlainTextStreamItem::Failed(failure) => ObservedPlainText {
+                                                                    id: failure.id().into(),
+                                                                    text: String::new(),
+                                                                    sender_identity: failure.sender_identity().unwrap_or_default().into(),
+                                                                    attributes: String::new(),
+                                                                    failure: format!("{:?}", failure.reason()),
+                                                                },
+                                                                PlainTextStreamItem::Lagged { dropped } => {
+                                                                    plain_text_dropped += dropped as u64;
+                                                                    continue;
+                                                                }
+                                                                _ => continue,
+                                                            };
+                                                            observed_plain_texts.write().push(observed);
+                                                        }
+                                                        plain_text_observing.set(false);
+                                                        plain_text_stream_closed.set(true);
+                                                    });
+                                                }
+                                                Err(register_error) => {
+                                                    plain_text_registration_error.set(register_error.to_string());
+                                                }
+                                            }
                                             observed_transcription_segments.write().clear();
                                             transcription_dropped.set(0);
                                             transcription_observing.set(true);
