@@ -124,6 +124,12 @@ export type AdapterChatMessage = { id: string, message: string, sender_identity:
 
 export type AdapterTranscriptionSegment = { id: string, participant_identity: string | null, track_publication_sid: string | null, text: string, start_time: number, end_time: number, language: string, is_final: boolean, first_received_at_millis: number, last_received_at_millis: number, };
 
+export type PlainTextOptions = { topic: string, attributes: { [key in string]: string }, destinationIdentities: Array<string>, };
+
+export type AdapterSentPlainText = { id: string, timestamp_millis: number, };
+
+export type AdapterPlainText = { id: string, topic: string, sender_identity: string | null, attributes: { [key in string]: string }, timestamp_millis: number, text: string | null, failure: string | null, };
+
 export type ExactDeviceId = { exact: string, };
 
 export type FacingMode = "user" | "environment" | "left" | "right";

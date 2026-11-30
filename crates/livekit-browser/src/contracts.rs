@@ -10,10 +10,11 @@ use crate::media::{AdapterAudioPublishOptions, AdapterScreenCapture, AdapterVide
 use crate::room::{
     AdapterByteStreamRead, AdapterChatMessage, AdapterIncomingByteStream,
     AdapterIncomingTextStream, AdapterJoin, AdapterOutgoingByteStream, AdapterOutgoingTextStream,
-    AdapterRemoteMediaTrack, AdapterRemoteParticipantSnapshot,
+    AdapterPlainText, AdapterRemoteMediaTrack, AdapterRemoteParticipantSnapshot,
     AdapterRemoteTrackPublicationSnapshot, AdapterRoomSnapshot, AdapterRpcFailure,
-    AdapterRpcHandlerCompletion, AdapterRpcInvocation, AdapterRpcOptions, AdapterTextStreamRead,
-    AdapterTranscriptionSegment, AdapterUpdate, RemoteParticipantLocator, RemotePublicationLocator,
+    AdapterRpcHandlerCompletion, AdapterRpcInvocation, AdapterRpcOptions, AdapterSentPlainText,
+    AdapterTextStreamRead, AdapterTranscriptionSegment, AdapterUpdate, RemoteParticipantLocator,
+    RemotePublicationLocator,
 };
 use crate::*;
 
@@ -84,6 +85,9 @@ fn render_adapter_contracts() -> String {
     append_contract::<VideoReceiverStatistics>(&mut output, &config);
     append_contract::<AdapterChatMessage>(&mut output, &config);
     append_contract::<AdapterTranscriptionSegment>(&mut output, &config);
+    append_contract::<PlainTextOptions>(&mut output, &config);
+    append_contract::<AdapterSentPlainText>(&mut output, &config);
+    append_contract::<AdapterPlainText>(&mut output, &config);
     append_contract::<ExactDeviceId>(&mut output, &config);
     append_contract::<FacingMode>(&mut output, &config);
     append_contract::<CameraResolution>(&mut output, &config);

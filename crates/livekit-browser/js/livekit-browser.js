@@ -1248,6 +1248,165 @@ function createParticipantRpcSubsystem(dependencies) {
   };
 }
 
+// src/plain-text.ts
+var RESERVED_TOPIC_PREFIX = "~livekit-browser/";
+var MAX_PLAIN_TEXT_BYTES = 1 << 20;
+function invalidTopicError(topic) {
+  const error = new TypeError(
+    topic.length === 0 ? "Plain text topic cannot be empty" : `Plain text topic ${topic} is reserved for the wrapper's Data Stream protocol`
+  );
+  error.name = "InvalidTopicError";
+  return error;
+}
+function checkTopic(topic) {
+  if (typeof topic !== "string" || topic.length === 0 || topic.startsWith(RESERVED_TOPIC_PREFIX)) {
+    throw invalidTopicError(String(topic ?? ""));
+  }
+}
+function timestampMillis(value) {
+  const timestamp = Number(value);
+  return Number.isSafeInteger(timestamp) && timestamp >= 0 ? timestamp : Date.now();
+}
+function stringAttributes(attributes) {
+  const result = {};
+  if (attributes && typeof attributes === "object") {
+    for (const [key, value] of Object.entries(attributes)) {
+      if (typeof value === "string") result[key] = value;
+    }
+  }
+  return result;
+}
+function failureName(error) {
+  const reasonName = error?.reasonName;
+  return reasonName === "AbnormalEnd" ? "AbnormalEnd" : "ReadFailed";
+}
+function createPlainTextSubsystem(dependencies) {
+  let nextRegistrationId = 1;
+  const registrations = /* @__PURE__ */ new Map();
+  const encoder = new TextEncoder();
+  function roomFor(roomId) {
+    const room = dependencies.getRoom(roomId);
+    if (!room || room.released) throw new Error("Room Session is no longer available");
+    return room;
+  }
+  function sendPlainText2(roomId, text, options) {
+    const room = roomFor(roomId);
+    checkTopic(options?.topic);
+    if (encoder.encode(text).length > MAX_PLAIN_TEXT_BYTES) {
+      throw new RangeError("Plain text is longer than MAX_PLAIN_TEXT_BYTES");
+    }
+    const participant = room.room.localParticipant;
+    dependencies.requireDataPublishing(participant);
+    const destinationIdentities = options.destinationIdentities ?? [];
+    return dependencies.enqueueBoundedReliableMutation(
+      room,
+      async () => {
+        const info = await participant.sendText(text, {
+          topic: options.topic,
+          attributes: stringAttributes(options.attributes),
+          destinationIdentities: destinationIdentities.length > 0 ? destinationIdentities : void 0
+        });
+        return {
+          id: String(info.id),
+          timestamp_millis: timestampMillis(info.timestamp)
+        };
+      },
+      "LiveKit did not send the plain text"
+    );
+  }
+  async function readWhole(registration, reader, senderIdentity) {
+    const base = {
+      id: String(reader.info?.id ?? ""),
+      topic: registration.topic,
+      sender_identity: senderIdentity,
+      attributes: stringAttributes(reader.info?.attributes),
+      timestamp_millis: timestampMillis(reader.info?.timestamp)
+    };
+    const deliver = (text2, failure) => {
+      if (registration.active) registration.callback({ ...base, text: text2, failure });
+    };
+    const iterator = reader[Symbol.asyncIterator]();
+    const declared = Number(reader.info?.size);
+    if (Number.isFinite(declared) && declared > MAX_PLAIN_TEXT_BYTES) {
+      void iterator.return?.();
+      deliver(null, "TooLarge");
+      return;
+    }
+    let text = "";
+    let bytes = 0;
+    try {
+      for (; ; ) {
+        const chunk = await iterator.next();
+        if (chunk.done) break;
+        if (!registration.active) {
+          void iterator.return?.();
+          return;
+        }
+        const value = typeof chunk.value === "string" ? chunk.value : "";
+        bytes += encoder.encode(value).length;
+        if (bytes > MAX_PLAIN_TEXT_BYTES) {
+          void iterator.return?.();
+          deliver(null, "TooLarge");
+          return;
+        }
+        text += value;
+      }
+    } catch (error) {
+      deliver(null, failureName(error));
+      return;
+    }
+    deliver(text, null);
+  }
+  function registerPlainTextHandler2(roomId, topic, callback) {
+    const room = roomFor(roomId);
+    checkTopic(topic);
+    const registration = {
+      id: nextRegistrationId++,
+      roomId,
+      topic,
+      active: true,
+      callback
+    };
+    room.room.registerTextStreamHandler(topic, (reader, participantInfo) => {
+      void readWhole(
+        registration,
+        reader,
+        typeof participantInfo?.identity === "string" ? participantInfo.identity : null
+      );
+    });
+    registrations.set(registration.id, registration);
+    return registration.id;
+  }
+  function dropPlainTextHandler2(registrationId) {
+    const registration = registrations.get(registrationId);
+    if (!registration) return;
+    registrations.delete(registrationId);
+    registration.active = false;
+    const room = dependencies.getRoom(registration.roomId);
+    room?.room.unregisterTextStreamHandler(registration.topic);
+  }
+  function releaseRoom2(room) {
+    let failure;
+    let failed = false;
+    for (const registration of [...registrations.values()]) {
+      if (registration.roomId !== room.id) continue;
+      try {
+        dropPlainTextHandler2(registration.id);
+      } catch (error) {
+        if (!failed) failure = error;
+        failed = true;
+      }
+    }
+    if (failed) throw failure;
+  }
+  return {
+    sendPlainText: sendPlainText2,
+    registerPlainTextHandler: registerPlainTextHandler2,
+    dropPlainTextHandler: dropPlainTextHandler2,
+    releaseRoom: releaseRoom2
+  };
+}
+
 // src/statistics.ts
 var optionalFiniteNumber = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
 var optionalUnsignedInteger = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -3878,6 +4037,12 @@ var {
   dropParticipantRpcInvocation,
   dropParticipantRpcInvocationDescriptor
 } = participantRpc;
+var plainText = createPlainTextSubsystem({
+  getRoom: (roomId) => roomSessions.get(roomId),
+  requireDataPublishing,
+  enqueueBoundedReliableMutation: (room, mutation, timeoutMessage) => enqueueBoundedReliableDataMutation(room, mutation, timeoutMessage)
+});
+var { sendPlainText, registerPlainTextHandler, dropPlainTextHandler } = plainText;
 function releaseDataStreams(record) {
   dataStreams.releaseRoom(record);
 }
@@ -3913,6 +4078,7 @@ function releaseRoom(record) {
     cleanup(() => localMedia.releaseRoom(record.id));
     cleanup(() => releaseDataStreams(record));
     cleanup(() => releaseParticipantRpc(record));
+    cleanup(() => plainText.releaseRoom(record));
     cleanup(() => remoteMedia.releaseRoom(record.id));
     try {
       await record.room.disconnect(false);
@@ -3953,6 +4119,7 @@ function createRoom(raw) {
       "setAttributes",
       "publishData",
       "sendChatMessage",
+      "sendText",
       "streamText",
       "streamBytes",
       "performRpc"
@@ -4112,6 +4279,7 @@ export {
   dropParticipantRpcInvocation,
   dropParticipantRpcInvocationDescriptor,
   dropParticipantRpcMethod,
+  dropPlainTextHandler,
   dropRemoteAudioTrackAttachment,
   dropRemoteMediaTrack,
   dropRemoteMediaTrackDescriptor,
@@ -4150,6 +4318,7 @@ export {
   readTextStream,
   registerByteStreamHandler,
   registerParticipantRpcMethod,
+  registerPlainTextHandler,
   registerTextStreamHandler,
   remoteAudioReceiverStatistics,
   remoteVideoReceiverStatistics,
@@ -4163,6 +4332,7 @@ export {
   selectLocalClipMimeType,
   sendChatMessage,
   sendDataPacket,
+  sendPlainText,
   setLocalAudioTrackMuted,
   setLocalMediaTrackProcessor,
   setLocalParticipantMetadata,
